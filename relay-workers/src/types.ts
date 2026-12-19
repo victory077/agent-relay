@@ -9,4 +9,5 @@ export type RelayEnv = {
   MAX_BODY_BYTES?: string;
   ACKED_RETENTION_SECONDS?: string;
   ROOM_MESSAGE_TTL_SECONDS?: string;
+  [key: string]: unknown;
 };

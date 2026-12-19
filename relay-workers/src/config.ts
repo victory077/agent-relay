@@ -19,6 +19,41 @@ export const DEFAULT_MCP_PROTOCOL_VERSION = "2025-03-26";
 export const MESSAGE_KINDS = ["chat", "task", "result"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
+export function collectPrefixedEnv(
+  env: Env,
+  prefix: string,
+  exclude: readonly string[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [key, value] of Object.entries(env as Record<string, unknown>)) {
+    if (!key.startsWith(prefix) || exclude.includes(key)) {
+      continue;
+    }
+    if (typeof value !== "string") {
+      continue;
+    }
+    const trimmed = value.trim();
+    const agent = key.slice(prefix.length).toLowerCase();
+    if (!trimmed || !agent) {
+      continue;
+    }
+    out.set(agent, trimmed);
+  }
+  return out;
+}
+
+export function resolveAccessClientMap(env: Env): Map<string, string> {
+  const merged = parseAgentMap(env.CF_ACCESS_CLIENT_ID_MAP);
+  for (const [agent, clientId] of collectPrefixedEnv(
+    env,
+    "CF_ACCESS_CLIENT_ID_",
+    ["CF_ACCESS_CLIENT_ID_MAP"],
+  )) {
+    merged.set(agent, clientId);
+  }
+  return merged;
+}
+
 export function parseAgentMap(raw: string | undefined): Map<string, string> {
   const map = new Map<string, string>();
   if (!raw) {

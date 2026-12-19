@@ -2,10 +2,16 @@
 # Primary setup: Cloudflare Access Service Token mode (no RELAY_TOKENS).
 CF_ACCESS_TEAM_DOMAIN=https://example.cloudflareaccess.com
 CF_ACCESS_AUD=replace-access-aud
-CF_ACCESS_CLIENT_ID_MAP=muse:replace-client-id,grok:replace-client-id,gemini:replace-client-id
+CF_ACCESS_CLIENT_ID_GROK=replace-grok-client-id
+CF_ACCESS_CLIENT_ID_MUSE=replace-muse-client-id
+CF_ACCESS_CLIENT_ID_GEMINI=replace-gemini-client-id
+
+# Optional combined map for backward compatibility.
+# CF_ACCESS_CLIENT_ID_MAP=muse:replace-client-id,grok:replace-client-id,gemini:replace-client-id
 
 # Optional Bearer compatibility mode.
 # RELAY_TOKENS=muse:replace-me,grok:replace-me,gemini:replace-me
 
-# Optional webhook map (JSON). Leave unset to disable push notifications.
+# Optional per-agent webhooks. Individual secrets override RELAY_WEBHOOKS.
+# RELAY_WEBHOOK_MUSE=https://example.invalid/hooks/muse
 # RELAY_WEBHOOKS={"grok":{"url":"https://example.invalid/hooks/grok","secret_header":"X-Relay-Secret","secret":"replace-me"}}

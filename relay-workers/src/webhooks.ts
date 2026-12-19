@@ -53,6 +53,39 @@ function targetFromUnknown(value: unknown): WebhookTarget | null {
   return { url: record.url, headers };
 }
 
+function targetFromEnvValue(raw: string): WebhookTarget | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.startsWith("{")) {
+    try {
+      return targetFromUnknown(JSON.parse(trimmed) as unknown);
+    } catch {
+      return null;
+    }
+  }
+  return targetFromUnknown(trimmed);
+}
+
+export function resolveWebhooks(env: Env): Map<string, WebhookTarget> {
+  const merged = parseWebhooks(env.RELAY_WEBHOOKS);
+  for (const [key, value] of Object.entries(env as Record<string, unknown>)) {
+    if (!key.startsWith("RELAY_WEBHOOK_") || key === "RELAY_WEBHOOKS") {
+      continue;
+    }
+    if (typeof value !== "string") {
+      continue;
+    }
+    const agent = key.slice("RELAY_WEBHOOK_".length).toLowerCase();
+    const target = targetFromEnvValue(value);
+    if (agent && target) {
+      merged.set(agent, target);
+    }
+  }
+  return merged;
+}
+
 export function parseWebhooks(
   raw: string | undefined,
 ): Map<string, WebhookTarget> {
@@ -131,7 +164,7 @@ export async function notifyRecipient(
   env: Env,
   payload: WebhookPayload,
 ): Promise<void> {
-  const hooks = parseWebhooks(env.RELAY_WEBHOOKS);
+  const hooks = resolveWebhooks(env);
   const target = hooks.get(payload.to);
   if (!target) {
     return;
@@ -147,7 +180,7 @@ export async function notifyRoomMentions(
   if (recipients.length === 0) {
     return;
   }
-  const hooks = parseWebhooks(env.RELAY_WEBHOOKS);
+  const hooks = resolveWebhooks(env);
   await Promise.all(
     recipients.map(async (agent) => {
       const target = hooks.get(agent);

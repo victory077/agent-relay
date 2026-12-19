@@ -2,7 +2,7 @@ import {
   normalizeTeamDomain,
   verifyAccessJwt,
 } from "./access-jwt";
-import { parseAgentMap } from "./config";
+import { parseAgentMap, resolveAccessClientMap } from "./config";
 import { sha256Bytes, timingSafeEqual, timingSafeEqualStrings } from "./crypto";
 
 export type AuthSuccess = { ok: true; agent: string };
@@ -14,12 +14,12 @@ function bearerTokens(env: Env): Map<string, string> {
 }
 
 function accessClientMap(env: Env): Map<string, string> {
-  return parseAgentMap(env.CF_ACCESS_CLIENT_ID_MAP);
+  return resolveAccessClientMap(env);
 }
 
 function serviceTokenModeReady(env: Env): boolean {
   return Boolean(
-    env.CF_ACCESS_CLIENT_ID_MAP?.trim() &&
+    accessClientMap(env).size > 0 &&
       env.CF_ACCESS_TEAM_DOMAIN?.trim() &&
       env.CF_ACCESS_AUD?.trim(),
   );

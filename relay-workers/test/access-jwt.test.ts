@@ -335,3 +335,133 @@ describe("Cloudflare Access Service Token JWT mode", () => {
     expect([401, 503]).toContain(nothing.status);
   });
 });
+
+const PER_AGENT_ENV = {
+  RELAY_TOKENS: "",
+  CF_ACCESS_TEAM_DOMAIN: "example.cloudflareaccess.com",
+  CF_ACCESS_AUD: AUDIENCE,
+  CF_ACCESS_CLIENT_ID_MUSE: CLIENT_IDS.muse,
+  CF_ACCESS_CLIENT_ID_GROK: CLIENT_IDS.grok,
+};
+
+describe("per-agent Access client id and webhook secrets", () => {
+  it("authenticates /v1 and /mcp from CF_ACCESS_CLIENT_ID_<AGENT> without MAP or RELAY_TOKENS", async () => {
+    const send = await call(
+      "/v1/messages",
+      {
+        method: "POST",
+        headers: await jwtHeaders("muse"),
+        body: JSON.stringify({ to: "grok", body: "per-agent jwt" }),
+      },
+      PER_AGENT_ENV,
+    );
+    expect(send.status).toBe(201);
+
+    const inbox = await call(
+      "/v1/inbox",
+      { headers: await jwtHeaders("grok") },
+      PER_AGENT_ENV,
+    );
+    expect(inbox.status).toBe(200);
+    const inboxBody = (await inbox.json()) as {
+      messages: Array<{ body: string }>;
+    };
+    expect(inboxBody.messages[0]?.body).toBe("per-agent jwt");
+
+    const unknownTo = await call(
+      "/v1/messages",
+      {
+        method: "POST",
+        headers: await jwtHeaders("muse"),
+        body: JSON.stringify({ to: "gemini", body: "not registered" }),
+      },
+      PER_AGENT_ENV,
+    );
+    expect(unknownTo.status).toBe(400);
+
+    const mcp = await call(
+      "/mcp",
+      {
+        method: "POST",
+        headers: await jwtHeaders("grok"),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "relay_poll", arguments: {} },
+        }),
+      },
+      PER_AGENT_ENV,
+    );
+    expect(mcp.status).toBe(200);
+    const mcpBody = (await mcp.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    expect(JSON.parse(mcpBody.result.content[0]!.text).messages[0].body).toBe(
+      "per-agent jwt",
+    );
+  });
+
+  it("fires RELAY_WEBHOOK_MUSE and prefers it over RELAY_WEBHOOKS", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
+        return Response.json({
+          keys: [{ ...publicJwk, kid: KID, alg: "RS256", use: "sig" }],
+        });
+      }
+      return new Response("ok", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await call(
+      "/v1/messages",
+      {
+        method: "POST",
+        headers: await jwtHeaders("grok"),
+        body: JSON.stringify({ to: "muse", body: "hook muse" }),
+      },
+      {
+        ...PER_AGENT_ENV,
+        RELAY_WEBHOOKS: JSON.stringify({
+          muse: { url: "https://example.invalid/hooks/old-muse" },
+        }),
+        RELAY_WEBHOOK_MUSE: "https://example.invalid/hooks/muse",
+      },
+    );
+    expect(res.status).toBe(201);
+    const webhookCalls = fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .filter((url) => url.startsWith("https://example.invalid/"));
+    expect(webhookCalls).toEqual(["https://example.invalid/hooks/muse"]);
+  });
+
+  it("fails closed when per-agent client ids are set without team domain or aud", async () => {
+    const missingDomain = await call(
+      "/v1/inbox",
+      { headers: await jwtHeaders("muse") },
+      {
+        RELAY_TOKENS: "",
+        CF_ACCESS_CLIENT_ID_MUSE: CLIENT_IDS.muse,
+        CF_ACCESS_CLIENT_ID_GROK: CLIENT_IDS.grok,
+        CF_ACCESS_AUD: AUDIENCE,
+      },
+    );
+    expect([500, 503]).toContain(missingDomain.status);
+
+    const missingAud = await call(
+      "/mcp",
+      {
+        method: "POST",
+        headers: await jwtHeaders("muse"),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      },
+      {
+        RELAY_TOKENS: "",
+        CF_ACCESS_CLIENT_ID_MUSE: CLIENT_IDS.muse,
+        CF_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN,
+      },
+    );
+    expect([500, 503]).toContain(missingAud.status);
+  });
+});

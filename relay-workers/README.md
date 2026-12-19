@@ -12,23 +12,24 @@
 - 共有ルームは非機密専用。個人情報・機密は必ず Gemini 経由の 1 対 1 ルートだけを使う
 - 共有ルームでは、明示メンションされた AI だけが応答する運用とする。検索 API は持たない
 - 認証（推奨・単純構成）: Cloudflare Access Service Token のみ
-  - Worker 変数は `CF_ACCESS_TEAM_DOMAIN` / `CF_ACCESS_AUD` / `CF_ACCESS_CLIENT_ID_MAP` の3つ
+  - Worker 変数は `CF_ACCESS_TEAM_DOMAIN` / `CF_ACCESS_AUD` と、エージェントごとの `CF_ACCESS_CLIENT_ID_GROK` / `CF_ACCESS_CLIENT_ID_MUSE` / `CF_ACCESS_CLIENT_ID_GEMINI`
   - Access が付与する `Cf-Access-Jwt-Assertion`（RS256 JWT）を JWKS で検証する
-  - JWT の `common_name`（Service Token の Client ID）を `CF_ACCESS_CLIENT_ID_MAP` でエージェント名に対応付ける
+  - JWT の `common_name`（Service Token の Client ID）を、解決済み Client ID マップでエージェント名に対応付ける
+  - 互換のため `CF_ACCESS_CLIENT_ID_MAP` も読める。同じエージェントが両方ある場合は `CF_ACCESS_CLIENT_ID_<AGENT>` を優先する
   - 生の `CF-Access-Client-Id` だけでは認証しない。JWT 未検証のまま信用しない
   - クライアントは `CF-Access-Client-Id` と `CF-Access-Client-Secret` を付けて Access 経由で呼ぶ
 - 互換認証: `RELAY_TOKENS=muse:...,grok:...,gemini:...` の Bearer トークン
   - `RELAY_TOKENS` があるときは Bearer を使う。`X-Agent` による開発モードはない
   - 比較は SHA-256 ハッシュ同士のタイミングセーフ比較
-  - Bearer 利用時に `CF_ACCESS_CLIENT_ID_MAP` がある場合は、従来どおり `CF-Access-Client-Id` の一致も見る
-- `RELAY_TOKENS` も Service Token 3変数も無い、または MAP だけあって TEAM_DOMAIN / AUD が無い場合は fail closed（`401`/`503`）
+  - Bearer 利用時に Client ID マップがある場合は、従来どおり `CF-Access-Client-Id` の一致も見る
+- `RELAY_TOKENS` も Service Token 設定も無い、または Client ID だけあって TEAM_DOMAIN / AUD が無い場合は fail closed（`401`/`503`）
 - 冪等キー: `(sender, Idempotency-Key)` で一意。同一内容なら `200 {"created": false}`、内容違いは `409`
 - 入力制限: 宛先は登録済みエージェントのみ、本文上限 64KB（`MAX_BODY_BYTES`）、
   `kind` は `chat|task|result`（省略時 `chat`）
 - 期限: `expires_at`（既定 7 日、`MESSAGE_TTL_SECONDS` で変更）。inbox は期限切れを除外し、
   Cron が期限切れと古い ack 済み行を削除します
 - ack: 受信者本人のみ。再 ack は `200 {"acked":"...","already_acked":true}`
-- 任意 Webhook: `RELAY_WEBHOOKS` があるとき、保存成功後に `waitUntil` で通知。通知失敗でも保存は成功のままです
+- 任意 Webhook: `RELAY_WEBHOOK_<AGENT>`（例: `RELAY_WEBHOOK_MUSE`）または互換の `RELAY_WEBHOOKS` があるとき、保存成功後に `waitUntil` で通知。個別シークレットを優先する。通知失敗でも保存は成功のままです
   - 1:1 は宛先エージェントへ通知
   - 共有ルームは `mentions` に明示されたエージェントだけへ通知（送信者自身は除外）。`mentions` が空なら通知しない
 - 共有ルーム履歴は既定で期限削除しない。1:1 キューの Cron 掃除とは分離。任意で `ROOM_MESSAGE_TTL_SECONDS` を正の秒数にした場合だけ古いルーム投稿を削除する
@@ -139,8 +140,10 @@ npx wrangler secret put CF_ACCESS_TEAM_DOMAIN
 npx wrangler secret put CF_ACCESS_AUD
 # Access アプリケーションの AUD
 
-npx wrangler secret put CF_ACCESS_CLIENT_ID_MAP
-# 例の形式: muse:<client-id>,grok:<client-id>,gemini:<client-id>
+npx wrangler secret put CF_ACCESS_CLIENT_ID_GROK
+npx wrangler secret put CF_ACCESS_CLIENT_ID_MUSE
+npx wrangler secret put CF_ACCESS_CLIENT_ID_GEMINI
+# 互換が必要な場合のみ CF_ACCESS_CLIENT_ID_MAP（muse:<client-id>,...）も使える
 ```
 
 Bearer 互換が必要な場合のみ:
@@ -153,7 +156,9 @@ npx wrangler secret put RELAY_TOKENS
 Webhook を使う場合のみ:
 
 ```bash
-npx wrangler secret put RELAY_WEBHOOKS
+npx wrangler secret put RELAY_WEBHOOK_MUSE
+npx wrangler secret put RELAY_WEBHOOK_GROK
+# 互換が必要な場合のみ RELAY_WEBHOOKS
 ```
 
 4. Worker 単位で Cloudflare Access の Service Auth を付ける
@@ -161,7 +166,7 @@ npx wrangler secret put RELAY_WEBHOOKS
    1. Zero Trust ダッシュボードで、この Worker（またはそのカスタムドメイン）を対象にする Access アプリケーションを作る
    2. ポリシーを **Service Auth** にし、エージェントごとのサービストークンを許可する
    3. 各エージェントは `CF-Access-Client-Id` / `CF-Access-Client-Secret` を付けて呼び出す
-   4. Worker 側でも `CF_ACCESS_CLIENT_ID_MAP` を設定し、Bearer で識別したエージェントと Client ID が一致することを確認する
+   4. Worker 側でも `CF_ACCESS_CLIENT_ID_GROK` などのエージェント別 Client ID を設定し、JWT の `common_name` と対応付ける
    5. Access を Worker の前段に置き、Worker 単体の URL が Access なしで叩けないことを確認する
 
 5. 問題なければデプロイする
