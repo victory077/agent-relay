@@ -10,7 +10,7 @@ compatibility_date = "2026-12-19"
 [[d1_databases]]
 binding = "DB"
 database_name = "agent-relay"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "7e2af96a-b198-43d3-b240-baf7489c9389"
 migrations_dir = "migrations"
 
 [triggers]
