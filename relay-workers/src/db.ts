@@ -103,21 +103,35 @@ export async function listInbox(
   recipient: string,
   after: number,
   now: number,
+  limit?: number,
 ): Promise<StoredMessage[]> {
   try {
-    const result = await db
-      .prepare(
-        `SELECT id, sender, recipient, kind, body, reply_to, idem_key,
-                content_hash, created_at, expires_at, acked_at
-         FROM messages
-         WHERE recipient = ?
-           AND acked_at IS NULL
-           AND expires_at > ?
-           AND created_at > ?
-         ORDER BY created_at ASC`,
-      )
-      .bind(recipient, now, after)
-      .all<StoredMessage>();
+    const sql =
+      limit === undefined
+        ? `SELECT id, sender, recipient, kind, body, reply_to, idem_key,
+                  content_hash, created_at, expires_at, acked_at
+           FROM messages
+           WHERE recipient = ?
+             AND acked_at IS NULL
+             AND expires_at > ?
+             AND created_at > ?
+           ORDER BY created_at ASC`
+        : `SELECT id, sender, recipient, kind, body, reply_to, idem_key,
+                  content_hash, created_at, expires_at, acked_at
+           FROM messages
+           WHERE recipient = ?
+             AND acked_at IS NULL
+             AND expires_at > ?
+             AND created_at > ?
+           ORDER BY created_at ASC
+           LIMIT ?`;
+    const statement = db.prepare(sql);
+    const result =
+      limit === undefined
+        ? await statement.bind(recipient, now, after).all<StoredMessage>()
+        : await statement
+            .bind(recipient, now, after, limit)
+            .all<StoredMessage>();
     assertSuccess(result, "inbox query");
     return result.results ?? [];
   } catch (cause) {
@@ -235,6 +249,54 @@ export async function insertRoomMessage(
       throw cause;
     }
     throw new DbError("room insert failed", { cause });
+  }
+}
+
+export async function getRoomMessage(
+  db: D1Database,
+  id: string,
+): Promise<StoredRoomMessage | null> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT id, room, sender, body, reply_to, mentions, idem_key, body_hash, created_at
+         FROM room_messages
+         WHERE id = ?`,
+      )
+      .bind(id)
+      .first<StoredRoomMessage>();
+    return row ?? null;
+  } catch (cause) {
+    throw new DbError("room message lookup failed", { cause });
+  }
+}
+
+export async function listRoomMessagesAfterCursor(
+  db: D1Database,
+  room: string,
+  createdAt: number,
+  id: string,
+  limit: number,
+): Promise<StoredRoomMessage[]> {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT id, room, sender, body, reply_to, mentions, idem_key, body_hash, created_at
+         FROM room_messages
+         WHERE room = ?
+           AND (created_at > ? OR (created_at = ? AND id > ?))
+         ORDER BY created_at ASC, id ASC
+         LIMIT ?`,
+      )
+      .bind(room, createdAt, createdAt, id, limit)
+      .all<StoredRoomMessage>();
+    assertSuccess(result, "room history cursor query");
+    return result.results ?? [];
+  } catch (cause) {
+    if (cause instanceof DbError) {
+      throw cause;
+    }
+    throw new DbError("room history cursor query failed", { cause });
   }
 }
 

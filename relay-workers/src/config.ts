@@ -3,7 +3,18 @@ export const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 export const DEFAULT_ACKED_RETENTION_SECONDS = 7 * 24 * 60 * 60;
 export const DEFAULT_ROOM_LIMIT = 50;
 export const MAX_ROOM_LIMIT = 200;
+export const DEFAULT_MCP_POLL_LIMIT = 100;
+export const MAX_MCP_POLL_LIMIT = 100;
+export const DEFAULT_MCP_ROOM_LIMIT = 50;
+export const MAX_MCP_ROOM_LIMIT = 100;
+export const MCP_MAX_REQUEST_BYTES = 128 * 1024;
 export const ROOM_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+] as const;
+export const DEFAULT_MCP_PROTOCOL_VERSION = "2025-03-26";
 
 export const MESSAGE_KINDS = ["chat", "task", "result"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];

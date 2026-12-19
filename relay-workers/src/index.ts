@@ -1,34 +1,23 @@
-import { authenticate, knownAgents } from "./auth";
+import { authenticate } from "./auth";
 import {
   DEFAULT_ACKED_RETENTION_SECONDS,
   DEFAULT_MAX_BODY_BYTES,
   DEFAULT_ROOM_LIMIT,
-  DEFAULT_TTL_SECONDS,
   MAX_ROOM_LIMIT,
-  isMessageKind,
-  isValidRoomName,
   nowSeconds,
   parseOptionalPositiveInt,
   parsePositiveInt,
 } from "./config";
-import { newMessageId, sha256Hex } from "./crypto";
+import { cleanupMessages, cleanupRoomMessages } from "./db";
+import { handleMcp } from "./mcp";
 import {
-  ackMessage,
-  cleanupMessages,
-  cleanupRoomMessages,
-  DbError,
-  findBySenderIdemKey,
-  findRoomBySenderIdemKey,
-  getMessage,
-  insertMessage,
-  insertRoomMessage,
-  isUniqueConstraintError,
-  listInbox,
-  listRoomMessages,
-  type StoredMessage,
-  type StoredRoomMessage,
-} from "./db";
-import { notifyRecipient, notifyRoomMentions } from "./webhooks";
+  acknowledgeMessage,
+  pollInbox,
+  postRoomMessage,
+  readRoomMessages,
+  sendDirectMessage,
+  type RelayResult,
+} from "./relay";
 
 type JsonValue = Record<string, unknown> | unknown[];
 
@@ -43,115 +32,13 @@ function methodNotAllowed(): Response {
   return json(405, { error: "method not allowed" });
 }
 
-function canonicalContent(input: {
-  to: string;
-  kind: string;
-  body: string;
-  reply_to: string;
-}): string {
-  return JSON.stringify({
-    body: input.body,
-    kind: input.kind,
-    reply_to: input.reply_to,
-    to: input.to,
-  });
-}
-
-function canonicalRoomContent(input: {
-  body: string;
-  mentions: string[];
-  reply_to: string;
-}): string {
-  return JSON.stringify({
-    body: input.body,
-    mentions: input.mentions,
-    reply_to: input.reply_to,
-  });
-}
-
-function parseMentionsJson(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.filter((item): item is string => typeof item === "string");
-  } catch {
-    return [];
+function fromRelay<T extends Record<string, unknown>>(
+  result: RelayResult<T>,
+): Response {
+  if (!result.ok) {
+    return json(result.status, { error: result.error });
   }
-}
-
-function publicMessage(row: StoredMessage): Record<string, unknown> {
-  const out: Record<string, unknown> = {
-    id: row.id,
-    sender: row.sender,
-    recipient: row.recipient,
-    kind: row.kind,
-    body: row.body,
-    created_at: row.created_at,
-    expires_at: row.expires_at,
-  };
-  if (row.reply_to) {
-    out.reply_to = row.reply_to;
-  }
-  return out;
-}
-
-function publicRoomMessage(row: StoredRoomMessage): Record<string, unknown> {
-  const out: Record<string, unknown> = {
-    id: row.id,
-    room: row.room,
-    sender: row.sender,
-    body: row.body,
-    mentions: parseMentionsJson(row.mentions),
-    created_at: row.created_at,
-  };
-  if (row.reply_to) {
-    out.reply_to = row.reply_to;
-  }
-  return out;
-}
-
-function normalizeMentions(
-  raw: unknown,
-  agents: Set<string>,
-): { ok: true; mentions: string[] } | { ok: false } {
-  if (raw === undefined || raw === null) {
-    return { ok: true, mentions: [] };
-  }
-  if (!Array.isArray(raw)) {
-    return { ok: false };
-  }
-  const mentions: string[] = [];
-  const seen = new Set<string>();
-  for (const item of raw) {
-    if (typeof item !== "string" || item === "") {
-      return { ok: false };
-    }
-    if (item !== "all" && !agents.has(item)) {
-      return { ok: false };
-    }
-    if (!seen.has(item)) {
-      seen.add(item);
-      mentions.push(item);
-    }
-  }
-  mentions.sort();
-  return { ok: true, mentions };
-}
-
-function roomWebhookRecipients(
-  mentions: string[],
-  sender: string,
-  agents: Set<string>,
-): string[] {
-  if (mentions.length === 0) {
-    return [];
-  }
-  const targets = mentions.includes("all")
-    ? [...agents]
-    : mentions.filter((name) => name !== "all");
-  return [...new Set(targets)].filter((name) => name !== sender).sort();
+  return json(result.status, result.data);
 }
 
 async function readBodyLimited(
@@ -172,124 +59,50 @@ async function readBodyLimited(
   return { ok: true, text: new TextDecoder().decode(buffer) };
 }
 
+async function parseJsonBody(
+  request: Request,
+  env: Env,
+): Promise<
+  | { ok: true; payload: Record<string, unknown> }
+  | { ok: false; response: Response }
+> {
+  const maxBytes = parsePositiveInt(env.MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES);
+  const limited = await readBodyLimited(request, maxBytes);
+  if (!limited.ok) {
+    return limited;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(limited.text);
+  } catch {
+    return { ok: false, response: json(400, { error: "invalid json" }) };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, response: json(400, { error: "invalid json" }) };
+  }
+  return { ok: true, payload: parsed as Record<string, unknown> };
+}
+
 async function handlePostMessage(
   request: Request,
   env: Env,
   ctx: ExecutionContext,
   sender: string,
 ): Promise<Response> {
-  const maxBytes = parsePositiveInt(env.MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES);
-  const limited = await readBodyLimited(request, maxBytes);
-  if (!limited.ok) {
-    return limited.response;
+  const parsed = await parseJsonBody(request, env);
+  if (!parsed.ok) {
+    return parsed.response;
   }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(limited.text);
-  } catch {
-    return json(400, { error: "invalid json" });
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return json(400, { error: "need to, body, kind in chat|task|result" });
-  }
-
-  const payload = parsed as Record<string, unknown>;
-  const to = payload.to;
-  const body = payload.body;
-  const kindRaw = payload.kind;
-  const replyRaw = payload.reply_to;
-
-  if (typeof to !== "string" || to === "" || typeof body !== "string" || body === "") {
-    return json(400, { error: "need to, body, kind in chat|task|result" });
-  }
-  if (kindRaw !== undefined && typeof kindRaw !== "string") {
-    return json(400, { error: "need to, body, kind in chat|task|result" });
-  }
-  const kind = kindRaw === undefined || kindRaw === "" ? "chat" : kindRaw;
-  if (!isMessageKind(kind)) {
-    return json(400, { error: "need to, body, kind in chat|task|result" });
-  }
-  if (replyRaw !== undefined && replyRaw !== null && typeof replyRaw !== "string") {
-    return json(400, { error: "reply_to must be a string" });
-  }
-  const replyTo = typeof replyRaw === "string" ? replyRaw : "";
-
-  if (!knownAgents(env).has(to)) {
-    return json(400, { error: "unknown recipient" });
-  }
-
   const idemHeader = request.headers.get("Idempotency-Key");
-  const idemKey = idemHeader && idemHeader.trim() ? idemHeader.trim() : null;
-  const contentHash = await sha256Hex(
-    canonicalContent({ to, kind, body, reply_to: replyTo }),
-  );
-
-  if (idemKey) {
-    try {
-      const existing = await findBySenderIdemKey(env.DB, sender, idemKey);
-      if (existing) {
-        if (existing.content_hash === contentHash) {
-          return json(200, { id: existing.id, created: false });
-        }
-        return json(409, { error: "idempotency conflict" });
-      }
-    } catch (error) {
-      if (error instanceof DbError) {
-        return json(500, { error: "storage error" });
-      }
-      throw error;
-    }
-  }
-
-  const createdAt = nowSeconds();
-  const ttl = parsePositiveInt(env.MESSAGE_TTL_SECONDS, DEFAULT_TTL_SECONDS);
-  const message: StoredMessage = {
-    id: newMessageId(),
-    sender,
-    recipient: to,
-    kind,
-    body,
-    reply_to: replyTo || null,
-    idem_key: idemKey,
-    content_hash: contentHash,
-    created_at: createdAt,
-    expires_at: createdAt + ttl,
-    acked_at: null,
-  };
-
-  try {
-    await insertMessage(env.DB, message);
-  } catch (error) {
-    if (idemKey && isUniqueConstraintError(error)) {
-      try {
-        const existing = await findBySenderIdemKey(env.DB, sender, idemKey);
-        if (existing) {
-          if (existing.content_hash === contentHash) {
-            return json(200, { id: existing.id, created: false });
-          }
-          return json(409, { error: "idempotency conflict" });
-        }
-      } catch {
-        return json(500, { error: "storage error" });
-      }
-    }
-    return json(500, { error: "storage error" });
-  }
-
-  ctx.waitUntil(
-    notifyRecipient(env, {
-      id: message.id,
-      sender: message.sender,
-      to: message.recipient,
-      kind: message.kind,
-      body: message.body,
-      ...(message.reply_to ? { reply_to: message.reply_to } : {}),
-      created_at: message.created_at,
+  return fromRelay(
+    await sendDirectMessage(env, ctx, sender, {
+      to: parsed.payload.to,
+      body: parsed.payload.body,
+      kind: parsed.payload.kind,
+      reply_to: parsed.payload.reply_to,
+      idempotency_key: idemHeader,
     }),
   );
-
-  return json(201, { id: message.id, created: true });
 }
 
 async function handleInbox(
@@ -301,12 +114,7 @@ async function handleInbox(
   const afterRaw = url.searchParams.get("after");
   const after = afterRaw ? Number.parseFloat(afterRaw) : 0;
   const afterValue = Number.isFinite(after) ? after : 0;
-  try {
-    const rows = await listInbox(env.DB, recipient, afterValue, nowSeconds());
-    return json(200, { messages: rows.map(publicMessage) });
-  } catch {
-    return json(500, { error: "storage error" });
-  }
+  return fromRelay(await pollInbox(env, recipient, afterValue));
 }
 
 async function handleAck(
@@ -314,26 +122,7 @@ async function handleAck(
   recipient: string,
   id: string,
 ): Promise<Response> {
-  try {
-    const existing = await getMessage(env.DB, id);
-    if (!existing || existing.recipient !== recipient) {
-      return json(404, { error: "not found" });
-    }
-    if (existing.acked_at != null) {
-      return json(200, { acked: id, already_acked: true });
-    }
-    const updated = await ackMessage(env.DB, id, recipient, nowSeconds());
-    if (updated) {
-      return json(200, { acked: id });
-    }
-    const again = await getMessage(env.DB, id);
-    if (again && again.recipient === recipient && again.acked_at != null) {
-      return json(200, { acked: id, already_acked: true });
-    }
-    return json(404, { error: "not found" });
-  } catch {
-    return json(500, { error: "storage error" });
-  }
+  return fromRelay(await acknowledgeMessage(env, recipient, id));
 }
 
 async function handlePostRoomMessage(
@@ -343,131 +132,25 @@ async function handlePostRoomMessage(
   sender: string,
   room: string,
 ): Promise<Response> {
-  if (!isValidRoomName(room)) {
-    return json(400, { error: "invalid room" });
+  const parsed = await parseJsonBody(request, env);
+  if (!parsed.ok) {
+    return parsed.response;
   }
-
-  const maxBytes = parsePositiveInt(env.MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES);
-  const limited = await readBodyLimited(request, maxBytes);
-  if (!limited.ok) {
-    return limited.response;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(limited.text);
-  } catch {
-    return json(400, { error: "invalid json" });
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return json(400, { error: "need body" });
-  }
-
-  const payload = parsed as Record<string, unknown>;
-  if (typeof payload.body !== "string" || payload.body === "") {
-    return json(400, { error: "need body" });
-  }
-  if (
-    payload.reply_to !== undefined &&
-    payload.reply_to !== null &&
-    typeof payload.reply_to !== "string"
-  ) {
-    return json(400, { error: "reply_to must be a string" });
-  }
-
-  const agents = knownAgents(env);
-  const mentionsResult = normalizeMentions(payload.mentions, agents);
-  if (!mentionsResult.ok) {
-    return json(400, { error: "invalid mentions" });
-  }
-
-  const body = payload.body;
-  const replyTo = typeof payload.reply_to === "string" ? payload.reply_to : "";
-  const mentions = mentionsResult.mentions;
   const idemHeader = request.headers.get("Idempotency-Key");
-  const idemKey = idemHeader && idemHeader.trim() ? idemHeader.trim() : null;
-  const bodyHash = await sha256Hex(
-    canonicalRoomContent({ body, mentions, reply_to: replyTo }),
-  );
-
-  if (idemKey) {
-    try {
-      const existing = await findRoomBySenderIdemKey(
-        env.DB,
-        sender,
-        room,
-        idemKey,
-      );
-      if (existing) {
-        if (existing.body_hash === bodyHash) {
-          return json(200, { id: existing.id, created: false });
-        }
-        return json(409, { error: "idempotency conflict" });
-      }
-    } catch (error) {
-      if (error instanceof DbError) {
-        return json(500, { error: "storage error" });
-      }
-      throw error;
-    }
-  }
-
-  const message: StoredRoomMessage = {
-    id: newMessageId(),
+  const result = await postRoomMessage(env, ctx, sender, {
     room,
-    sender,
-    body,
-    reply_to: replyTo || null,
-    mentions: JSON.stringify(mentions),
-    idem_key: idemKey,
-    body_hash: bodyHash,
-    created_at: nowSeconds(),
-  };
-
-  try {
-    await insertRoomMessage(env.DB, message);
-  } catch (error) {
-    if (idemKey && isUniqueConstraintError(error)) {
-      try {
-        const existing = await findRoomBySenderIdemKey(
-          env.DB,
-          sender,
-          room,
-          idemKey,
-        );
-        if (existing) {
-          if (existing.body_hash === bodyHash) {
-            return json(200, { id: existing.id, created: false });
-          }
-          return json(409, { error: "idempotency conflict" });
-        }
-      } catch {
-        return json(500, { error: "storage error" });
-      }
-    }
-    return json(500, { error: "storage error" });
+    body: parsed.payload.body,
+    reply_to: parsed.payload.reply_to,
+    mentions: parsed.payload.mentions,
+    idempotency_key: idemHeader,
+  });
+  if (!result.ok) {
+    return json(result.status, { error: result.error });
   }
-
-  const recipients = roomWebhookRecipients(mentions, sender, agents);
-  if (recipients.length > 0) {
-    ctx.waitUntil(
-      notifyRoomMentions(
-        env,
-        {
-          id: message.id,
-          room: message.room,
-          sender: message.sender,
-          body: message.body,
-          mentions,
-          ...(message.reply_to ? { reply_to: message.reply_to } : {}),
-          created_at: message.created_at,
-        },
-        recipients,
-      ),
-    );
+  if (!result.data.created) {
+    return json(200, { id: result.data.id, created: false });
   }
-
-  return json(201, { id: message.id, room: message.room, created: true });
+  return json(201, result.data);
 }
 
 async function handleListRoomMessages(
@@ -475,10 +158,6 @@ async function handleListRoomMessages(
   env: Env,
   room: string,
 ): Promise<Response> {
-  if (!isValidRoomName(room)) {
-    return json(400, { error: "invalid room" });
-  }
-
   const url = new URL(request.url);
   const afterRaw = url.searchParams.get("after");
   const after = afterRaw ? Number.parseFloat(afterRaw) : 0;
@@ -498,12 +177,9 @@ async function handleListRoomMessages(
     limit = parsedLimit;
   }
 
-  try {
-    const rows = await listRoomMessages(env.DB, room, afterValue, limit);
-    return json(200, { room, messages: rows.map(publicRoomMessage) });
-  } catch {
-    return json(500, { error: "storage error" });
-  }
+  return fromRelay(
+    await readRoomMessages(env, room, { after: afterValue, limit }),
+  );
 }
 
 async function handleFetch(
@@ -524,6 +200,7 @@ async function handleFetch(
   const ackMatch = path.match(/^\/v1\/messages\/([^/]+)\/ack$/);
   const roomMatch = path.match(/^\/v1\/rooms\/([^/]+)\/messages$/);
   const isProtected =
+    path === "/mcp" ||
     path === "/v1/messages" ||
     path === "/v1/inbox" ||
     Boolean(ackMatch) ||
@@ -535,6 +212,10 @@ async function handleFetch(
   const auth = await authenticate(request, env);
   if (!auth.ok) {
     return json(auth.status, { error: auth.error });
+  }
+
+  if (path === "/mcp") {
+    return handleMcp(request, env, ctx, auth.agent);
   }
 
   if (path === "/v1/messages") {

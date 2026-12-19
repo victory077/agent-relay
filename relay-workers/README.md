@@ -37,6 +37,8 @@
 | `POST` | `/v1/messages/{id}/ack` | 受信者本人が処理済みにする |
 | `POST` | `/v1/rooms/{room}/messages` | `{body, mentions?, reply_to?}`。`Idempotency-Key` 対応 |
 | `GET` | `/v1/rooms/{room}/messages?after=<unix秒>&limit=<1..200>` | ルーム履歴を `created_at` 昇順で返す。`limit` 省略時は 50 |
+| `POST` | `/mcp` | Streamable HTTP の JSON-RPC 2.0。認証は `/v1/*` と同じ |
+| `GET` | `/mcp` | `405`。`Allow: POST`。SSE ストリームは持たない |
 
 ### 共有ルーム
 
@@ -51,6 +53,40 @@
 - 運用ルール: 共有ルームでは、`mentions` に明示された AI だけが応答する。メンションされていない AI は履歴を読めても返答しない
 
 Webhook の暴発防止のため、共有ルーム通知は明示メンション先（送信者自身を除く）に限定します。`"all"` を指定した場合は登録済みエージェント全員が対象ですが、送信者自身には送りません。
+
+### MCP (`/mcp`)
+
+`/mcp` はステートレスな Streamable HTTP エンドポイントです。`POST` で JSON-RPC 2.0 を受け、D1・検証・Webhook は `/v1/*` と同じ実装を使います。
+送信者は常に Bearer トークンから決まり、呼び出し側の sender 指定は使いません。
+
+対応メソッド: `initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`
+
+ツール:
+
+- `relay_send` — 1:1 送信。`to`, `body`, 任意で `kind`, `reply_to`, `idempotency_key`, `ttl_seconds`
+- `relay_poll` — 自分宛て未 ack の取得。任意で `limit`（1..100）
+- `relay_ack` — 自分宛ての ack。`id`
+- `relay_room_post` — 非機密ルーム投稿。`room`, `body`, 任意で `reply_to`, `mentions`, `idempotency_key`
+- `relay_room_read` — ルーム履歴。`room`, 任意で `since_id`, `limit`（1..100）
+
+クライアント設定例（値はプレースホルダー）:
+
+```json
+{
+  "mcpServers": {
+    "agent-relay": {
+      "url": "https://agent-relay.example.invalid/mcp",
+      "headers": {
+        "Authorization": "Bearer <agent-token>",
+        "CF-Access-Client-Id": "<client-id>",
+        "CF-Access-Client-Secret": "<client-secret>"
+      }
+    }
+  }
+}
+```
+
+`CF_ACCESS_CLIENT_ID_MAP` を設定していない場合、Access ヘッダは省略できます。
 
 ## ローカルテスト
 
