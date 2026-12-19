@@ -1,6 +1,9 @@
 export const DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60;
 export const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 export const DEFAULT_ACKED_RETENTION_SECONDS = 7 * 24 * 60 * 60;
+export const DEFAULT_ROOM_LIMIT = 50;
+export const MAX_ROOM_LIMIT = 200;
+export const ROOM_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const MESSAGE_KINDS = ["chat", "task", "result"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
@@ -48,4 +51,21 @@ export function nowSeconds(): number {
 
 export function isMessageKind(value: string): value is MessageKind {
   return (MESSAGE_KINDS as readonly string[]).includes(value);
+}
+
+export function isValidRoomName(room: string): boolean {
+  return ROOM_NAME_PATTERN.test(room);
+}
+
+export function parseOptionalPositiveInt(
+  raw: string | undefined,
+): number | null {
+  if (!raw) {
+    return null;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    return null;
+  }
+  return Math.floor(n);
 }

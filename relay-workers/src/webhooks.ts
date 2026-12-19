@@ -99,15 +99,20 @@ export function parseWebhooks(
   return out;
 }
 
-export async function notifyRecipient(
-  env: Env,
-  payload: WebhookPayload,
+export type RoomWebhookPayload = {
+  id: string;
+  room: string;
+  sender: string;
+  body: string;
+  mentions: string[];
+  reply_to?: string;
+  created_at: number;
+};
+
+async function postWebhook(
+  target: WebhookTarget,
+  payload: unknown,
 ): Promise<void> {
-  const hooks = parseWebhooks(env.RELAY_WEBHOOKS);
-  const target = hooks.get(payload.to);
-  if (!target) {
-    return;
-  }
   try {
     await fetch(target.url, {
       method: "POST",
@@ -120,4 +125,36 @@ export async function notifyRecipient(
   } catch {
     // Notification failure must not affect message persistence.
   }
+}
+
+export async function notifyRecipient(
+  env: Env,
+  payload: WebhookPayload,
+): Promise<void> {
+  const hooks = parseWebhooks(env.RELAY_WEBHOOKS);
+  const target = hooks.get(payload.to);
+  if (!target) {
+    return;
+  }
+  await postWebhook(target, payload);
+}
+
+export async function notifyRoomMentions(
+  env: Env,
+  payload: RoomWebhookPayload,
+  recipients: string[],
+): Promise<void> {
+  if (recipients.length === 0) {
+    return;
+  }
+  const hooks = parseWebhooks(env.RELAY_WEBHOOKS);
+  await Promise.all(
+    recipients.map(async (agent) => {
+      const target = hooks.get(agent);
+      if (!target) {
+        return;
+      }
+      await postWebhook(target, { ...payload, to: agent });
+    }),
+  );
 }

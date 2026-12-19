@@ -173,6 +173,116 @@ export async function ackMessage(
   }
 }
 
+export type StoredRoomMessage = {
+  id: string;
+  room: string;
+  sender: string;
+  body: string;
+  reply_to: string | null;
+  mentions: string;
+  idem_key: string | null;
+  body_hash: string;
+  created_at: number;
+};
+
+export async function findRoomBySenderIdemKey(
+  db: D1Database,
+  sender: string,
+  room: string,
+  idemKey: string,
+): Promise<StoredRoomMessage | null> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT id, room, sender, body, reply_to, mentions, idem_key, body_hash, created_at
+         FROM room_messages
+         WHERE sender = ? AND room = ? AND idem_key = ?`,
+      )
+      .bind(sender, room, idemKey)
+      .first<StoredRoomMessage>();
+    return row ?? null;
+  } catch (cause) {
+    throw new DbError("room idempotency lookup failed", { cause });
+  }
+}
+
+export async function insertRoomMessage(
+  db: D1Database,
+  message: StoredRoomMessage,
+): Promise<void> {
+  try {
+    const result = await db
+      .prepare(
+        `INSERT INTO room_messages (
+           id, room, sender, body, reply_to, mentions, idem_key, body_hash, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        message.id,
+        message.room,
+        message.sender,
+        message.body,
+        message.reply_to,
+        message.mentions,
+        message.idem_key,
+        message.body_hash,
+        message.created_at,
+      )
+      .run();
+    assertSuccess(result, "room insert");
+  } catch (cause) {
+    if (cause instanceof DbError) {
+      throw cause;
+    }
+    throw new DbError("room insert failed", { cause });
+  }
+}
+
+export async function listRoomMessages(
+  db: D1Database,
+  room: string,
+  after: number,
+  limit: number,
+): Promise<StoredRoomMessage[]> {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT id, room, sender, body, reply_to, mentions, idem_key, body_hash, created_at
+         FROM room_messages
+         WHERE room = ? AND created_at > ?
+         ORDER BY created_at ASC
+         LIMIT ?`,
+      )
+      .bind(room, after, limit)
+      .all<StoredRoomMessage>();
+    assertSuccess(result, "room history query");
+    return result.results ?? [];
+  } catch (cause) {
+    if (cause instanceof DbError) {
+      throw cause;
+    }
+    throw new DbError("room history query failed", { cause });
+  }
+}
+
+export async function cleanupRoomMessages(
+  db: D1Database,
+  createdBefore: number,
+): Promise<void> {
+  try {
+    const result = await db
+      .prepare(`DELETE FROM room_messages WHERE created_at <= ?`)
+      .bind(createdBefore)
+      .run();
+    assertSuccess(result, "room cleanup");
+  } catch (cause) {
+    if (cause instanceof DbError) {
+      throw cause;
+    }
+    throw new DbError("room cleanup failed", { cause });
+  }
+}
+
 export async function cleanupMessages(
   db: D1Database,
   now: number,
