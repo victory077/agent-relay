@@ -1,4 +1,4 @@
-name = "agent-relay-workers"
+name = "agent-relay"
 main = "src/index.ts"
 compatibility_date = "2026-12-19"
 
