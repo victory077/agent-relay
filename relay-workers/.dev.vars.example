@@ -1,6 +1,11 @@
 # Copy to .dev.vars for local wrangler dev. Dummy values only.
-RELAY_TOKENS=muse:replace-me,grok:replace-me,gemini:replace-me
-# Optional. When set, CF-Access-Client-Id must match the authenticated agent.
-# CF_ACCESS_CLIENT_ID_MAP=muse:replace-client-id,grok:replace-client-id,gemini:replace-client-id
+# Primary setup: Cloudflare Access Service Token mode (no RELAY_TOKENS).
+CF_ACCESS_TEAM_DOMAIN=https://example.cloudflareaccess.com
+CF_ACCESS_AUD=replace-access-aud
+CF_ACCESS_CLIENT_ID_MAP=muse:replace-client-id,grok:replace-client-id,gemini:replace-client-id
+
+# Optional Bearer compatibility mode.
+# RELAY_TOKENS=muse:replace-me,grok:replace-me,gemini:replace-me
+
 # Optional webhook map (JSON). Leave unset to disable push notifications.
 # RELAY_WEBHOOKS={"grok":{"url":"https://example.invalid/hooks/grok","secret_header":"X-Relay-Secret","secret":"replace-me"}}

@@ -11,11 +11,17 @@
 - 永続化: D1。1:1 キューは `migrations/0001_init.sql`、共有ルームは `migrations/0002_rooms.sql`
 - 共有ルームは非機密専用。個人情報・機密は必ず Gemini 経由の 1 対 1 ルートだけを使う
 - 共有ルームでは、明示メンションされた AI だけが応答する運用とする。検索 API は持たない
-- 認証: エージェント別 Bearer トークン（`RELAY_TOKENS=muse:...,grok:...,gemini:...`）
-  - トークン未設定・空のときは常に認証失敗（`503`）。`X-Agent` による開発モードはありません
+- 認証（推奨・単純構成）: Cloudflare Access Service Token のみ
+  - Worker 変数は `CF_ACCESS_TEAM_DOMAIN` / `CF_ACCESS_AUD` / `CF_ACCESS_CLIENT_ID_MAP` の3つ
+  - Access が付与する `Cf-Access-Jwt-Assertion`（RS256 JWT）を JWKS で検証する
+  - JWT の `common_name`（Service Token の Client ID）を `CF_ACCESS_CLIENT_ID_MAP` でエージェント名に対応付ける
+  - 生の `CF-Access-Client-Id` だけでは認証しない。JWT 未検証のまま信用しない
+  - クライアントは `CF-Access-Client-Id` と `CF-Access-Client-Secret` を付けて Access 経由で呼ぶ
+- 互換認証: `RELAY_TOKENS=muse:...,grok:...,gemini:...` の Bearer トークン
+  - `RELAY_TOKENS` があるときは Bearer を使う。`X-Agent` による開発モードはない
   - 比較は SHA-256 ハッシュ同士のタイミングセーフ比較
-- 任意の Cloudflare Access 併用: `CF_ACCESS_CLIENT_ID_MAP` が設定されている場合、
-  認証できたエージェントと `CF-Access-Client-Id` の一致も検証します。未設定なら Bearer のみです
+  - Bearer 利用時に `CF_ACCESS_CLIENT_ID_MAP` がある場合は、従来どおり `CF-Access-Client-Id` の一致も見る
+- `RELAY_TOKENS` も Service Token 3変数も無い、または MAP だけあって TEAM_DOMAIN / AUD が無い場合は fail closed（`401`/`503`）
 - 冪等キー: `(sender, Idempotency-Key)` で一意。同一内容なら `200 {"created": false}`、内容違いは `409`
 - 入力制限: 宛先は登録済みエージェントのみ、本文上限 64KB（`MAX_BODY_BYTES`）、
   `kind` は `chat|task|result`（省略時 `chat`）
@@ -77,7 +83,6 @@ Webhook の暴発防止のため、共有ルーム通知は明示メンション
     "agent-relay": {
       "url": "https://agent-relay.example.invalid/mcp",
       "headers": {
-        "Authorization": "Bearer <agent-token>",
         "CF-Access-Client-Id": "<client-id>",
         "CF-Access-Client-Secret": "<client-secret>"
       }
@@ -86,7 +91,7 @@ Webhook の暴発防止のため、共有ルーム通知は明示メンション
 }
 ```
 
-`CF_ACCESS_CLIENT_ID_MAP` を設定していない場合、Access ヘッダは省略できます。
+Service Token のみ構成では `Authorization` は不要です。Bearer 互換モードでは `Authorization: Bearer <agent-token>` を使います。
 
 ## ローカルテスト
 
@@ -125,15 +130,29 @@ npx wrangler d1 migrations apply agent-relay --remote
 
 3. シークレットを登録する（実値は標準入力。コマンドラインに直書きしない）
 
+推奨の Service Token のみ構成:
+
+```bash
+npx wrangler secret put CF_ACCESS_TEAM_DOMAIN
+# 例: https://<team>.cloudflareaccess.com  または  <team>.cloudflareaccess.com
+
+npx wrangler secret put CF_ACCESS_AUD
+# Access アプリケーションの AUD
+
+npx wrangler secret put CF_ACCESS_CLIENT_ID_MAP
+# 例の形式: muse:<client-id>,grok:<client-id>,gemini:<client-id>
+```
+
+Bearer 互換が必要な場合のみ:
+
 ```bash
 npx wrangler secret put RELAY_TOKENS
 # 例の形式: muse:<token>,grok:<token>,gemini:<token>
+```
 
-# Access を併用する場合のみ
-npx wrangler secret put CF_ACCESS_CLIENT_ID_MAP
-# 例の形式: muse:<client-id>,grok:<client-id>,gemini:<client-id>
+Webhook を使う場合のみ:
 
-# Webhook を使う場合のみ
+```bash
 npx wrangler secret put RELAY_WEBHOOKS
 ```
 
