@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local wrangler dev. Dummy values only.
+RELAY_TOKENS=muse:replace-me,grok:replace-me,gemini:replace-me
+# Optional. When set, CF-Access-Client-Id must match the authenticated agent.
+# CF_ACCESS_CLIENT_ID_MAP=muse:replace-client-id,grok:replace-client-id,gemini:replace-client-id
+# Optional webhook map (JSON). Leave unset to disable push notifications.
+# RELAY_WEBHOOKS={"grok":{"url":"https://example.invalid/hooks/grok","secret_header":"X-Relay-Secret","secret":"replace-me"}}

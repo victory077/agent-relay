@@ -1,0 +1,22 @@
+name = "agent-relay-workers"
+main = "src/index.ts"
+compatibility_date = "2026-12-19"
+
+# Secrets (never commit real values):
+#   wrangler secret put RELAY_TOKENS
+#   wrangler secret put CF_ACCESS_CLIENT_ID_MAP
+#   wrangler secret put RELAY_WEBHOOKS
+
+[[d1_databases]]
+binding = "DB"
+database_name = "agent-relay"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+MESSAGE_TTL_SECONDS = "604800"
+MAX_BODY_BYTES = "65536"
+ACKED_RETENTION_SECONDS = "604800"

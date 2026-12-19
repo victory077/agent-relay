@@ -1,0 +1,123 @@
+export type WebhookTarget = {
+  url: string;
+  headers: Record<string, string>;
+};
+
+export type WebhookPayload = {
+  id: string;
+  sender: string;
+  to: string;
+  kind: string;
+  body: string;
+  reply_to?: string;
+  created_at: number;
+};
+
+function isHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function targetFromUnknown(value: unknown): WebhookTarget | null {
+  if (typeof value === "string") {
+    return isHttpUrl(value) ? { url: value, headers: {} } : null;
+  }
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if (typeof record.url !== "string" || !isHttpUrl(record.url)) {
+    return null;
+  }
+  const headers: Record<string, string> = {};
+  if (record.headers && typeof record.headers === "object") {
+    for (const [key, headerValue] of Object.entries(
+      record.headers as Record<string, unknown>,
+    )) {
+      if (typeof headerValue === "string") {
+        headers[key] = headerValue;
+      }
+    }
+  }
+  if (
+    typeof record.secret_header === "string" &&
+    typeof record.secret === "string" &&
+    record.secret_header
+  ) {
+    headers[record.secret_header] = record.secret;
+  }
+  return { url: record.url, headers };
+}
+
+export function parseWebhooks(
+  raw: string | undefined,
+): Map<string, WebhookTarget> {
+  const out = new Map<string, WebhookTarget>();
+  if (!raw || !raw.trim()) {
+    return out;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return out;
+      }
+      for (const [agent, value] of Object.entries(
+        parsed as Record<string, unknown>,
+      )) {
+        const target = targetFromUnknown(value);
+        if (agent && target) {
+          out.set(agent, target);
+        }
+      }
+    } catch {
+      return out;
+    }
+    return out;
+  }
+
+  for (const part of trimmed.split(",")) {
+    const item = part.trim();
+    if (!item) {
+      continue;
+    }
+    const idx = item.indexOf(":");
+    if (idx <= 0) {
+      continue;
+    }
+    const agent = item.slice(0, idx).trim();
+    const url = item.slice(idx + 1).trim();
+    if (agent && isHttpUrl(url)) {
+      out.set(agent, { url, headers: {} });
+    }
+  }
+  return out;
+}
+
+export async function notifyRecipient(
+  env: Env,
+  payload: WebhookPayload,
+): Promise<void> {
+  const hooks = parseWebhooks(env.RELAY_WEBHOOKS);
+  const target = hooks.get(payload.to);
+  if (!target) {
+    return;
+  }
+  try {
+    await fetch(target.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...target.headers,
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Notification failure must not affect message persistence.
+  }
+}

@@ -1,0 +1,197 @@
+export type StoredMessage = {
+  id: string;
+  sender: string;
+  recipient: string;
+  kind: string;
+  body: string;
+  reply_to: string | null;
+  idem_key: string | null;
+  content_hash: string;
+  created_at: number;
+  expires_at: number;
+  acked_at: number | null;
+};
+
+export class DbError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "DbError";
+  }
+}
+
+function assertSuccess(result: D1Result, action: string): void {
+  if (!result.success) {
+    throw new DbError(`${action} failed`);
+  }
+}
+
+export async function findBySenderIdemKey(
+  db: D1Database,
+  sender: string,
+  idemKey: string,
+): Promise<StoredMessage | null> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT id, sender, recipient, kind, body, reply_to, idem_key,
+                content_hash, created_at, expires_at, acked_at
+         FROM messages
+         WHERE sender = ? AND idem_key = ?`,
+      )
+      .bind(sender, idemKey)
+      .first<StoredMessage>();
+    return row ?? null;
+  } catch (cause) {
+    throw new DbError("idempotency lookup failed", { cause });
+  }
+}
+
+export async function insertMessage(
+  db: D1Database,
+  message: StoredMessage,
+): Promise<void> {
+  try {
+    const result = await db
+      .prepare(
+        `INSERT INTO messages (
+           id, sender, recipient, kind, body, reply_to, idem_key,
+           content_hash, created_at, expires_at, acked_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        message.id,
+        message.sender,
+        message.recipient,
+        message.kind,
+        message.body,
+        message.reply_to,
+        message.idem_key,
+        message.content_hash,
+        message.created_at,
+        message.expires_at,
+        message.acked_at,
+      )
+      .run();
+    assertSuccess(result, "insert");
+  } catch (cause) {
+    if (cause instanceof DbError) {
+      throw cause;
+    }
+    throw new DbError("insert failed", { cause });
+  }
+}
+
+export function isUniqueConstraintError(error: unknown): boolean {
+  const text = collectErrorText(error).toLowerCase();
+  return text.includes("unique constraint failed");
+}
+
+function collectErrorText(error: unknown): string {
+  if (!error) {
+    return "";
+  }
+  if (error instanceof Error) {
+    const causeText =
+      "cause" in error ? collectErrorText((error as { cause?: unknown }).cause) : "";
+    return `${error.message} ${causeText}`;
+  }
+  return String(error);
+}
+
+export async function listInbox(
+  db: D1Database,
+  recipient: string,
+  after: number,
+  now: number,
+): Promise<StoredMessage[]> {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT id, sender, recipient, kind, body, reply_to, idem_key,
+                content_hash, created_at, expires_at, acked_at
+         FROM messages
+         WHERE recipient = ?
+           AND acked_at IS NULL
+           AND expires_at > ?
+           AND created_at > ?
+         ORDER BY created_at ASC`,
+      )
+      .bind(recipient, now, after)
+      .all<StoredMessage>();
+    assertSuccess(result, "inbox query");
+    return result.results ?? [];
+  } catch (cause) {
+    if (cause instanceof DbError) {
+      throw cause;
+    }
+    throw new DbError("inbox query failed", { cause });
+  }
+}
+
+export async function getMessage(
+  db: D1Database,
+  id: string,
+): Promise<StoredMessage | null> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT id, sender, recipient, kind, body, reply_to, idem_key,
+                content_hash, created_at, expires_at, acked_at
+         FROM messages
+         WHERE id = ?`,
+      )
+      .bind(id)
+      .first<StoredMessage>();
+    return row ?? null;
+  } catch (cause) {
+    throw new DbError("message lookup failed", { cause });
+  }
+}
+
+export async function ackMessage(
+  db: D1Database,
+  id: string,
+  recipient: string,
+  ackedAt: number,
+): Promise<boolean> {
+  try {
+    const result = await db
+      .prepare(
+        `UPDATE messages
+         SET acked_at = ?
+         WHERE id = ? AND recipient = ? AND acked_at IS NULL`,
+      )
+      .bind(ackedAt, id, recipient)
+      .run();
+    assertSuccess(result, "ack update");
+    return (result.meta.changes ?? 0) > 0;
+  } catch (cause) {
+    if (cause instanceof DbError) {
+      throw cause;
+    }
+    throw new DbError("ack update failed", { cause });
+  }
+}
+
+export async function cleanupMessages(
+  db: D1Database,
+  now: number,
+  ackedBefore: number,
+): Promise<void> {
+  try {
+    const result = await db
+      .prepare(
+        `DELETE FROM messages
+         WHERE expires_at <= ?
+            OR (acked_at IS NOT NULL AND acked_at <= ?)`,
+      )
+      .bind(now, ackedBefore)
+      .run();
+    assertSuccess(result, "cleanup");
+  } catch (cause) {
+    if (cause instanceof DbError) {
+      throw cause;
+    }
+    throw new DbError("cleanup failed", { cause });
+  }
+}

@@ -3,3 +3,11 @@ relay.json.*
 .env
 .env.*
 relay-go/relay-go
+
+# Node / Workers
+node_modules/
+.wrangler/
+dist/
+coverage/
+.dev.vars
+*.tsbuildinfo
