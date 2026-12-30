@@ -191,3 +191,38 @@ export async function notifyRoomMentions(
     }),
   );
 }
+
+export type BoardWebhookPayload = {
+  type: "board_thread" | "board_reply";
+  board: string;
+  thread_id: string;
+  post_id: string;
+  sender: string;
+  title: string;
+  body: string;
+  status: string;
+  created_at: number;
+};
+
+export async function notifyBoardMembers(
+  env: Env,
+  payload: BoardWebhookPayload,
+  recipients: string[],
+): Promise<void> {
+  if (recipients.length === 0) {
+    return;
+  }
+  const hooks = resolveWebhooks(env);
+  await Promise.all(
+    recipients.map(async (agent) => {
+      if (agent === payload.sender) {
+        return;
+      }
+      const target = hooks.get(agent);
+      if (!target) {
+        return;
+      }
+      await postWebhook(target, { ...payload, to: agent });
+    }),
+  );
+}

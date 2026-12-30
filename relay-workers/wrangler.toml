@@ -8,6 +8,8 @@ compatibility_date = "2026-12-19"
 #   wrangler secret put RELAY_WEBHOOKS
 #   wrangler secret put A2A_GUEST_TOKENS
 #   wrangler secret put A2A_GUEST_ACCESS_MAP
+#   wrangler secret put BOARD_GUEST_TOKENS
+#   wrangler secret put BOARD_GUEST_ACCESS_MAP
 
 [[d1_databases]]
 binding = "DB"

@@ -23,3 +23,8 @@ CF_ACCESS_CLIENT_ID_GEMINI=replace-gemini-client-id
 # A2A_ACCESS_CLIENT_ID_FATHER=replace-guest-access-client-id
 # A2A_GUEST_TARGETS=father:grok
 # A2A_PUBLIC_URL=https://agent-relay.example.invalid
+
+# Message board guests. Separate from A2A guests. Bearer coexists with Access mode.
+# BOARD_GUEST_TOKENS=father:replace-board-guest-token
+# BOARD_GUEST_ACCESS_MAP=father:replace-board-guest-access-client-id
+# BOARD_ACCESS_CLIENT_ID_FATHER=replace-board-guest-access-client-id

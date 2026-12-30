@@ -15,6 +15,16 @@ import {
   markA2aTaskWorking,
   requestA2aTaskInput,
 } from "./a2a";
+import type { BoardCaller } from "./boards-auth";
+import {
+  changeThreadStatus,
+  createBoardThread,
+  listBoards,
+  listThreads,
+  readThread,
+  replyToThread,
+  searchBoards,
+} from "./boards";
 import {
   acknowledgeMessage,
   pollInbox,
@@ -236,6 +246,134 @@ const TOOLS = [
   },
 ] as const;
 
+const BOARD_TOOLS = [
+  {
+    name: "board_list",
+    description:
+      "List message boards the authenticated caller belongs to. Unknown boards are omitted.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {},
+    },
+  },
+  {
+    name: "board_thread_create",
+    description:
+      "Create a thread on a board the caller belongs to. Request-board threads start as open.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["board", "title", "body"],
+      properties: {
+        board: { type: "string", description: "Board id from board_list." },
+        title: { type: "string", description: "Thread title, max 200 characters." },
+        body: { type: "string", description: "Opening post body, max 64KB UTF-8." },
+        idempotency_key: {
+          type: "string",
+          description: "Optional idempotency key scoped to caller and board.",
+        },
+      },
+    },
+  },
+  {
+    name: "board_thread_list",
+    description:
+      "List threads on a board. Guests see only their own threads unless the board sets guest_visibility to board.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["board"],
+      properties: {
+        board: { type: "string", description: "Board id." },
+        status: {
+          type: "string",
+          enum: ["open", "in_progress", "waiting", "done"],
+          description: "Optional status filter.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          description: "Maximum threads to return (1..100). Defaults to 50.",
+        },
+      },
+    },
+  },
+  {
+    name: "board_thread_read",
+    description: "Read one thread and its posts if the caller is allowed to see it.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["board", "thread_id"],
+      properties: {
+        board: { type: "string", description: "Board id." },
+        thread_id: { type: "string", description: "Thread id." },
+      },
+    },
+  },
+  {
+    name: "board_thread_reply",
+    description:
+      "Reply to a visible thread. Rejected when the thread is done or a loop/length cap is hit.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["board", "thread_id", "body"],
+      properties: {
+        board: { type: "string", description: "Board id." },
+        thread_id: { type: "string", description: "Thread id." },
+        body: { type: "string", description: "Reply body, max 64KB UTF-8." },
+        idempotency_key: {
+          type: "string",
+          description: "Optional idempotency key scoped to caller and thread.",
+        },
+      },
+    },
+  },
+  {
+    name: "board_thread_status",
+    description:
+      "Change thread status. Internal members may set open, in_progress, waiting, or done. Guests may only close their own thread.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["board", "thread_id", "status"],
+      properties: {
+        board: { type: "string", description: "Board id." },
+        thread_id: { type: "string", description: "Thread id." },
+        status: {
+          type: "string",
+          enum: ["open", "in_progress", "waiting", "done"],
+        },
+      },
+    },
+  },
+  {
+    name: "board_search",
+    description:
+      "Keyword search across boards the caller can access. Guests only match threads they are allowed to read.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["q"],
+      properties: {
+        q: { type: "string", description: "Keyword query." },
+        board: { type: "string", description: "Optional board id to restrict the search." },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          description: "Maximum threads to return (1..100). Defaults to 50.",
+        },
+      },
+    },
+  },
+] as const;
+
+const BOARD_TOOL_NAMES = new Set<string>(BOARD_TOOLS.map((tool) => tool.name));
+
 function jsonRpc(status: number, body: JsonRpcSuccess | JsonRpcError): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -342,7 +480,7 @@ async function readMcpBody(
 async function callTool(
   env: Env,
   ctx: ExecutionContext,
-  agent: string,
+  caller: BoardCaller,
   name: unknown,
   rawArgs: unknown,
 ): Promise<Record<string, unknown> | { rpcInvalid: string }> {
@@ -353,6 +491,12 @@ async function callTool(
   if (!args) {
     return { rpcInvalid: "params.arguments must be an object" };
   }
+
+  if (caller.kind === "guest" && !BOARD_TOOL_NAMES.has(name)) {
+    return toolResult({ error: "forbidden", status: 403 }, true);
+  }
+
+  const agent = caller.id;
 
   switch (name) {
     case "relay_send": {
@@ -492,6 +636,102 @@ async function callTool(
         await requestA2aTaskInput(env, agent, args.id, args.body),
       );
     }
+    case "board_list": {
+      const unknown = rejectUnknownKeys(args, []);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(await listBoards(env, caller));
+    }
+    case "board_thread_create": {
+      const unknown = rejectUnknownKeys(args, [
+        "board",
+        "title",
+        "body",
+        "idempotency_key",
+      ]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(
+        await createBoardThread(env, ctx, caller, {
+          board: args.board,
+          title: args.title,
+          body: args.body,
+          idempotency_key: args.idempotency_key,
+        }),
+      );
+    }
+    case "board_thread_list": {
+      const unknown = rejectUnknownKeys(args, ["board", "status", "limit"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(
+        await listThreads(env, caller, {
+          board: args.board,
+          status: args.status,
+          limit: args.limit,
+        }),
+      );
+    }
+    case "board_thread_read": {
+      const unknown = rejectUnknownKeys(args, ["board", "thread_id"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(
+        await readThread(env, caller, {
+          board: args.board,
+          thread_id: args.thread_id,
+        }),
+      );
+    }
+    case "board_thread_reply": {
+      const unknown = rejectUnknownKeys(args, [
+        "board",
+        "thread_id",
+        "body",
+        "idempotency_key",
+      ]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(
+        await replyToThread(env, ctx, caller, {
+          board: args.board,
+          thread_id: args.thread_id,
+          body: args.body,
+          idempotency_key: args.idempotency_key,
+        }),
+      );
+    }
+    case "board_thread_status": {
+      const unknown = rejectUnknownKeys(args, ["board", "thread_id", "status"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(
+        await changeThreadStatus(env, caller, {
+          board: args.board,
+          thread_id: args.thread_id,
+          status: args.status,
+        }),
+      );
+    }
+    case "board_search": {
+      const unknown = rejectUnknownKeys(args, ["q", "board", "limit"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(
+        await searchBoards(env, caller, {
+          q: args.q,
+          board: args.board,
+          limit: args.limit,
+        }),
+      );
+    }
     default:
       return toolResult({ error: `unknown tool: ${name}` }, true);
   }
@@ -501,7 +741,7 @@ export async function handleMcp(
   request: Request,
   env: Env,
   ctx: ExecutionContext,
-  agent: string,
+  caller: BoardCaller,
 ): Promise<Response> {
   if (request.method === "GET") {
     return new Response(JSON.stringify({ error: "method not allowed" }), {
@@ -588,7 +828,9 @@ export async function handleMcp(
       case "ping":
         return rpcResult(id, {});
       case "tools/list":
-        return rpcResult(id, { tools: TOOLS });
+        return rpcResult(id, {
+          tools: caller.kind === "guest" ? BOARD_TOOLS : [...TOOLS, ...BOARD_TOOLS],
+        });
       case "tools/call": {
         const params = asObject(message.params);
         if (!params) {
@@ -597,7 +839,7 @@ export async function handleMcp(
         const called = await callTool(
           env,
           ctx,
-          agent,
+          caller,
           params.name,
           params.arguments,
         );
