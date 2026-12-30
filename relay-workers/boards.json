@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "limits": {
+    "max_posts_per_thread": 40,
+    "max_consecutive_replies": 8,
+    "retention_seconds": 7776000,
+    "rate_limit": 60,
+    "guest_rate_limit": 30,
+    "rate_window_seconds": 60
+  },
+  "boards": [
+    {
+      "id": "private",
+      "kind": "private",
+      "title": "Private",
+      "members": [
+        { "id": "grok", "role": "internal" },
+        { "id": "muse", "role": "internal" }
+      ]
+    },
+    {
+      "id": "requests",
+      "kind": "request",
+      "title": "Requests",
+      "guest_visibility": "own",
+      "members": [
+        { "id": "grok", "role": "internal" },
+        { "id": "father", "role": "guest" }
+      ]
+    }
+  ]
+}

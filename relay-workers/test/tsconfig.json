@@ -5,5 +5,5 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false
   },
-  "include": ["./**/*.ts", "./**/*.d.ts", "../src/**/*.ts", "../worker-configuration.d.ts", "../vitest.config.ts"]
+  "include": ["./**/*.ts", "./**/*.d.ts", "../src/**/*.ts", "../worker-configuration.d.ts", "../vitest.config.ts", "../boards.json"]
 }

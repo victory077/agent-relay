@@ -17,6 +17,14 @@ declare namespace Cloudflare {
     A2A_RATE_LIMIT?: string;
     A2A_RATE_WINDOW_SECONDS?: string;
     A2A_TASK_RETENTION_SECONDS?: string;
+    BOARD_GUEST_TOKENS?: string;
+    BOARD_GUEST_ACCESS_MAP?: string;
+    BOARD_RATE_LIMIT?: string;
+    BOARD_GUEST_RATE_LIMIT?: string;
+    BOARD_RATE_WINDOW_SECONDS?: string;
+    BOARD_MAX_POSTS_PER_THREAD?: string;
+    BOARD_MAX_CONSECUTIVE_REPLIES?: string;
+    BOARD_RETENTION_SECONDS?: string;
     [key: string]: unknown;
   }
 }

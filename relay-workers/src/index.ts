@@ -10,6 +10,17 @@ import {
   requestA2aTaskInput,
 } from "./a2a";
 import { authenticate } from "./auth";
+import { authenticateMcpCaller } from "./boards-auth";
+import {
+  changeThreadStatus,
+  cleanupBoardData,
+  createBoardThread,
+  listBoards,
+  listThreads,
+  readThread,
+  replyToThread,
+  searchBoards,
+} from "./boards";
 import {
   DEFAULT_ACKED_RETENTION_SECONDS,
   DEFAULT_MAX_BODY_BYTES,
@@ -222,6 +233,21 @@ async function handleFetch(
   const a2aActionMatch = path.match(
     /^\/v1\/a2a\/tasks\/([^/]+)\/(complete|fail|input-required|working)$/,
   );
+  const boardThreadsMatch = path.match(/^\/v1\/boards\/([^/]+)\/threads$/);
+  const boardThreadMatch = path.match(/^\/v1\/boards\/([^/]+)\/threads\/([^/]+)$/);
+  const boardReplyMatch = path.match(
+    /^\/v1\/boards\/([^/]+)\/threads\/([^/]+)\/replies$/,
+  );
+  const boardStatusMatch = path.match(
+    /^\/v1\/boards\/([^/]+)\/threads\/([^/]+)\/status$/,
+  );
+  const isBoardPath =
+    path === "/v1/boards" ||
+    path === "/v1/boards/search" ||
+    Boolean(boardThreadsMatch) ||
+    Boolean(boardThreadMatch) ||
+    Boolean(boardReplyMatch) ||
+    Boolean(boardStatusMatch);
   const isProtected =
     path === "/mcp" ||
     path === "/v1/messages" ||
@@ -230,18 +256,36 @@ async function handleFetch(
     Boolean(ackMatch) ||
     Boolean(roomMatch) ||
     Boolean(a2aTaskMatch) ||
-    Boolean(a2aActionMatch);
+    Boolean(a2aActionMatch) ||
+    isBoardPath;
   if (!isProtected) {
     return json(404, { error: "not found" });
+  }
+
+  if (path === "/mcp" || isBoardPath) {
+    const boardAuth = await authenticateMcpCaller(request, env);
+    if (!boardAuth.ok) {
+      return json(boardAuth.status, { error: boardAuth.error });
+    }
+    if (path === "/mcp") {
+      return handleMcp(request, env, ctx, boardAuth.caller);
+    }
+    return handleBoardRequest(
+      request,
+      env,
+      ctx,
+      boardAuth.caller,
+      path,
+      boardThreadsMatch,
+      boardThreadMatch,
+      boardReplyMatch,
+      boardStatusMatch,
+    );
   }
 
   const auth = await authenticate(request, env);
   if (!auth.ok) {
     return json(auth.status, { error: auth.error });
-  }
-
-  if (path === "/mcp") {
-    return handleMcp(request, env, ctx, auth.agent);
   }
 
   if (path === "/v1/messages") {
@@ -335,6 +379,139 @@ async function handleFetch(
   return json(404, { error: "not found" });
 }
 
+async function handleBoardRequest(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  caller: { id: string; kind: "internal" | "guest" },
+  path: string,
+  boardThreadsMatch: RegExpMatchArray | null,
+  boardThreadMatch: RegExpMatchArray | null,
+  boardReplyMatch: RegExpMatchArray | null,
+  boardStatusMatch: RegExpMatchArray | null,
+): Promise<Response> {
+  if (path === "/v1/boards") {
+    if (request.method !== "GET") {
+      return methodNotAllowed();
+    }
+    return fromRelay(await listBoards(env, caller));
+  }
+
+  if (path === "/v1/boards/search") {
+    if (request.method !== "GET") {
+      return methodNotAllowed();
+    }
+    const url = new URL(request.url);
+    return fromRelay(
+      await searchBoards(env, caller, {
+        q: url.searchParams.get("q"),
+        board: url.searchParams.get("board") ?? undefined,
+        limit: url.searchParams.has("limit")
+          ? url.searchParams.get("limit")
+          : undefined,
+      }),
+    );
+  }
+
+  if (boardThreadsMatch) {
+    const board = decodeURIComponent(boardThreadsMatch[1]!);
+    if (request.method === "POST") {
+      const parsed = await parseJsonBody(request, env);
+      if (!parsed.ok) {
+        return parsed.response;
+      }
+      const result = await createBoardThread(env, ctx, caller, {
+        board,
+        title: parsed.payload.title,
+        body: parsed.payload.body,
+        idempotency_key: request.headers.get("Idempotency-Key"),
+      });
+      if (!result.ok) {
+        return json(result.status, { error: result.error });
+      }
+      if (!result.data.created) {
+        return json(200, {
+          id: result.data.id,
+          board: result.data.board,
+          created: false,
+        });
+      }
+      return json(201, {
+        id: result.data.id,
+        board: result.data.board,
+        created: true,
+      });
+    }
+    if (request.method === "GET") {
+      const url = new URL(request.url);
+      return fromRelay(
+        await listThreads(env, caller, {
+          board,
+          status: url.searchParams.get("status") ?? undefined,
+          limit: url.searchParams.has("limit")
+            ? url.searchParams.get("limit")
+            : undefined,
+        }),
+      );
+    }
+    return methodNotAllowed();
+  }
+
+  if (boardReplyMatch) {
+    if (request.method !== "POST") {
+      return methodNotAllowed();
+    }
+    const parsed = await parseJsonBody(request, env);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    const result = await replyToThread(env, ctx, caller, {
+      board: decodeURIComponent(boardReplyMatch[1]!),
+      thread_id: decodeURIComponent(boardReplyMatch[2]!),
+      body: parsed.payload.body,
+      idempotency_key: request.headers.get("Idempotency-Key"),
+    });
+    if (!result.ok) {
+      return json(result.status, { error: result.error });
+    }
+    if (!result.data.created) {
+      return json(200, result.data);
+    }
+    return json(201, result.data);
+  }
+
+  if (boardStatusMatch) {
+    if (request.method !== "POST") {
+      return methodNotAllowed();
+    }
+    const parsed = await parseJsonBody(request, env);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    return fromRelay(
+      await changeThreadStatus(env, caller, {
+        board: decodeURIComponent(boardStatusMatch[1]!),
+        thread_id: decodeURIComponent(boardStatusMatch[2]!),
+        status: parsed.payload.status,
+      }),
+    );
+  }
+
+  if (boardThreadMatch) {
+    if (request.method !== "GET") {
+      return methodNotAllowed();
+    }
+    return fromRelay(
+      await readThread(env, caller, {
+        board: decodeURIComponent(boardThreadMatch[1]!),
+        thread_id: decodeURIComponent(boardThreadMatch[2]!),
+      }),
+    );
+  }
+
+  return json(404, { error: "not found" });
+}
+
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     try {
@@ -356,5 +533,6 @@ export default {
       await cleanupRoomMessages(env.DB, now - roomTtl);
     }
     await cleanupA2aTasks(env, now);
+    await cleanupBoardData(env, now);
   },
 } satisfies ExportedHandler<Env>;
