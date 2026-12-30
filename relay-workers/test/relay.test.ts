@@ -121,6 +121,9 @@ async function listRoom(
 beforeEach(async () => {
   await env.DB.prepare("DELETE FROM messages").run();
   await env.DB.prepare("DELETE FROM room_messages").run();
+  await env.DB.prepare("DELETE FROM a2a_message_ids").run();
+  await env.DB.prepare("DELETE FROM a2a_tasks").run();
+  await env.DB.prepare("DELETE FROM a2a_rate_limits").run();
 });
 
 afterEach(() => {

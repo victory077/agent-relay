@@ -92,6 +92,9 @@ function parseTool(result: Record<string, unknown>): {
 beforeEach(async () => {
   await env.DB.prepare("DELETE FROM messages").run();
   await env.DB.prepare("DELETE FROM room_messages").run();
+  await env.DB.prepare("DELETE FROM a2a_message_ids").run();
+  await env.DB.prepare("DELETE FROM a2a_tasks").run();
+  await env.DB.prepare("DELETE FROM a2a_rate_limits").run();
 });
 
 afterEach(() => {
@@ -147,7 +150,7 @@ describe("MCP JSON-RPC methods", () => {
     expect(await res.text()).toBe("");
   });
 
-  it("responds to ping and lists the five tools", async () => {
+  it("responds to ping and lists the relay tools", async () => {
     const ping = await rpc("grok", "ping");
     expect(ping.result).toEqual({});
 
@@ -159,6 +162,12 @@ describe("MCP JSON-RPC methods", () => {
       "relay_ack",
       "relay_room_post",
       "relay_room_read",
+      "relay_a2a_list",
+      "relay_a2a_get",
+      "relay_a2a_working",
+      "relay_a2a_complete",
+      "relay_a2a_fail",
+      "relay_a2a_input_required",
     ]);
     expect(tools.every((tool) => tool.inputSchema.additionalProperties === false)).toBe(
       true,

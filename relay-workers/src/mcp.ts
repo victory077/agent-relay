@@ -8,6 +8,14 @@ import {
   SUPPORTED_MCP_PROTOCOL_VERSIONS,
 } from "./config";
 import {
+  completeA2aTask,
+  failA2aTask,
+  getA2aTaskForAgent,
+  listA2aTasksForAgent,
+  markA2aTaskWorking,
+  requestA2aTaskInput,
+} from "./a2a";
+import {
   acknowledgeMessage,
   pollInbox,
   postRoomMessage,
@@ -137,6 +145,92 @@ const TOOLS = [
           maximum: 100,
           description: "Maximum messages to return (1..100). Defaults to 50.",
         },
+      },
+    },
+  },
+  {
+    name: "relay_a2a_list",
+    description:
+      "List A2A tasks assigned to the authenticated agent. Guests cannot call MCP.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        state: {
+          type: "string",
+          description: "Optional A2A TaskState filter, e.g. TASK_STATE_SUBMITTED.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          description: "Maximum tasks to return (1..100). Defaults to 50.",
+        },
+      },
+    },
+  },
+  {
+    name: "relay_a2a_get",
+    description: "Get one A2A task assigned to the authenticated agent.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id"],
+      properties: {
+        id: { type: "string", description: "A2A task id." },
+      },
+    },
+  },
+  {
+    name: "relay_a2a_working",
+    description: "Mark an assigned A2A task as working.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id"],
+      properties: {
+        id: { type: "string", description: "A2A task id." },
+      },
+    },
+  },
+  {
+    name: "relay_a2a_complete",
+    description:
+      "Complete an assigned A2A task. The body becomes the task artifact visible to the guest.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "body"],
+      properties: {
+        id: { type: "string", description: "A2A task id." },
+        body: { type: "string", description: "Result text stored as an artifact." },
+      },
+    },
+  },
+  {
+    name: "relay_a2a_fail",
+    description: "Fail an assigned A2A task with an explanatory message.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "body"],
+      properties: {
+        id: { type: "string", description: "A2A task id." },
+        body: { type: "string", description: "Failure reason." },
+      },
+    },
+  },
+  {
+    name: "relay_a2a_input_required",
+    description:
+      "Ask the A2A guest for more input. The guest continues with SendMessage using the same taskId.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "body"],
+      properties: {
+        id: { type: "string", description: "A2A task id." },
+        body: { type: "string", description: "Question or missing information." },
       },
     },
   },
@@ -345,6 +439,57 @@ async function callTool(
           since_id: args.since_id,
           limit,
         }),
+      );
+    }
+    case "relay_a2a_list": {
+      const unknown = rejectUnknownKeys(args, ["state", "limit"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(
+        await listA2aTasksForAgent(env, agent, {
+          state: args.state,
+          limit: args.limit,
+        }),
+      );
+    }
+    case "relay_a2a_get": {
+      const unknown = rejectUnknownKeys(args, ["id"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(await getA2aTaskForAgent(env, agent, args.id));
+    }
+    case "relay_a2a_working": {
+      const unknown = rejectUnknownKeys(args, ["id"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(await markA2aTaskWorking(env, agent, args.id));
+    }
+    case "relay_a2a_complete": {
+      const unknown = rejectUnknownKeys(args, ["id", "body"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(
+        await completeA2aTask(env, agent, args.id, args.body),
+      );
+    }
+    case "relay_a2a_fail": {
+      const unknown = rejectUnknownKeys(args, ["id", "body"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(await failA2aTask(env, agent, args.id, args.body));
+    }
+    case "relay_a2a_input_required": {
+      const unknown = rejectUnknownKeys(args, ["id", "body"]);
+      if (unknown) {
+        return toolResult({ error: unknown }, true);
+      }
+      return toolFromRelay(
+        await requestA2aTaskInput(env, agent, args.id, args.body),
       );
     }
     default:

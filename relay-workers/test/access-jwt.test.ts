@@ -118,6 +118,9 @@ beforeEach(async () => {
   resetAccessJwksCache();
   await env.DB.prepare("DELETE FROM messages").run();
   await env.DB.prepare("DELETE FROM room_messages").run();
+  await env.DB.prepare("DELETE FROM a2a_message_ids").run();
+  await env.DB.prepare("DELETE FROM a2a_tasks").run();
+  await env.DB.prepare("DELETE FROM a2a_rate_limits").run();
   if (!keyPair) {
     keyPair = (await crypto.subtle.generateKey(
       {
@@ -434,6 +437,56 @@ describe("per-agent Access client id and webhook secrets", () => {
       .map((call) => String(call[0]))
       .filter((url) => url.startsWith("https://example.invalid/"));
     expect(webhookCalls).toEqual(["https://example.invalid/hooks/muse"]);
+  });
+
+  it("lets a guest Access service token call A2A without becoming a relay agent", async () => {
+    const guestEnv = {
+      ...PER_AGENT_ENV,
+      A2A_ACCESS_CLIENT_ID_FATHER: "father-client-id",
+    };
+    const jwt = await signJwt({
+      iss: TEAM_DOMAIN,
+      aud: AUDIENCE,
+      exp: Math.floor(Date.now() / 1000) + 600,
+      nbf: Math.floor(Date.now() / 1000) - 10,
+      common_name: "father-client-id",
+    });
+    const listed = await call(
+      "/a2a",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "A2A-Version": "1.0",
+          "Cf-Access-Jwt-Assertion": jwt,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "ListTasks",
+          params: {},
+        }),
+      },
+      guestEnv,
+    );
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toMatchObject({
+      result: { tasks: [], nextPageToken: "" },
+    });
+
+    const inbox = await call(
+      "/v1/inbox",
+      { headers: { "Cf-Access-Jwt-Assertion": jwt } },
+      guestEnv,
+    );
+    expect(inbox.status).toBe(401);
+
+    const rooms = await call(
+      "/v1/rooms/lobby/messages",
+      { headers: { "Cf-Access-Jwt-Assertion": jwt } },
+      guestEnv,
+    );
+    expect(rooms.status).toBe(401);
   });
 
   it("fails closed when per-agent client ids are set without team domain or aud", async () => {
