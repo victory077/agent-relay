@@ -1,3 +1,14 @@
+import {
+  cleanupA2aTasks,
+  completeA2aTask,
+  failA2aTask,
+  getA2aTaskForAgent,
+  handleA2aRpc,
+  handleAgentCard,
+  listA2aTasksForAgent,
+  markA2aTaskWorking,
+  requestA2aTaskInput,
+} from "./a2a";
 import { authenticate } from "./auth";
 import {
   DEFAULT_ACKED_RETENTION_SECONDS,
@@ -197,14 +208,29 @@ async function handleFetch(
     return json(200, { ok: true });
   }
 
+  if (path === "/.well-known/agent-card.json") {
+    return handleAgentCard(request, env);
+  }
+
+  if (path === "/a2a") {
+    return handleA2aRpc(request, env, ctx);
+  }
+
   const ackMatch = path.match(/^\/v1\/messages\/([^/]+)\/ack$/);
   const roomMatch = path.match(/^\/v1\/rooms\/([^/]+)\/messages$/);
+  const a2aTaskMatch = path.match(/^\/v1\/a2a\/tasks\/([^/]+)$/);
+  const a2aActionMatch = path.match(
+    /^\/v1\/a2a\/tasks\/([^/]+)\/(complete|fail|input-required|working)$/,
+  );
   const isProtected =
     path === "/mcp" ||
     path === "/v1/messages" ||
     path === "/v1/inbox" ||
+    path === "/v1/a2a/tasks" ||
     Boolean(ackMatch) ||
-    Boolean(roomMatch);
+    Boolean(roomMatch) ||
+    Boolean(a2aTaskMatch) ||
+    Boolean(a2aActionMatch);
   if (!isProtected) {
     return json(404, { error: "not found" });
   }
@@ -250,6 +276,62 @@ async function handleFetch(
     return methodNotAllowed();
   }
 
+  if (path === "/v1/a2a/tasks") {
+    if (request.method !== "GET") {
+      return methodNotAllowed();
+    }
+    const url = new URL(request.url);
+    return fromRelay(
+      await listA2aTasksForAgent(env, auth.agent, {
+        state: url.searchParams.get("state") ?? undefined,
+        limit: url.searchParams.has("limit")
+          ? Number(url.searchParams.get("limit"))
+          : undefined,
+      }),
+    );
+  }
+
+  if (a2aTaskMatch) {
+    if (request.method !== "GET") {
+      return methodNotAllowed();
+    }
+    return fromRelay(
+      await getA2aTaskForAgent(
+        env,
+        auth.agent,
+        decodeURIComponent(a2aTaskMatch[1]!),
+      ),
+    );
+  }
+
+  if (a2aActionMatch) {
+    if (request.method !== "POST") {
+      return methodNotAllowed();
+    }
+    const taskId = decodeURIComponent(a2aActionMatch[1]!);
+    const action = a2aActionMatch[2]!;
+    if (action === "working") {
+      return fromRelay(await markA2aTaskWorking(env, auth.agent, taskId));
+    }
+    const parsed = await parseJsonBody(request, env);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    if (action === "complete") {
+      return fromRelay(
+        await completeA2aTask(env, auth.agent, taskId, parsed.payload.body),
+      );
+    }
+    if (action === "fail") {
+      return fromRelay(
+        await failA2aTask(env, auth.agent, taskId, parsed.payload.body),
+      );
+    }
+    return fromRelay(
+      await requestA2aTaskInput(env, auth.agent, taskId, parsed.payload.body),
+    );
+  }
+
   return json(404, { error: "not found" });
 }
 
@@ -273,5 +355,6 @@ export default {
     if (roomTtl !== null) {
       await cleanupRoomMessages(env.DB, now - roomTtl);
     }
+    await cleanupA2aTasks(env, now);
   },
 } satisfies ExportedHandler<Env>;

@@ -8,7 +8,7 @@
 ## 設計概要
 
 - エントリポイント: `src/index.ts`（`fetch` と Cron 用 `scheduled`）
-- 永続化: D1。1:1 キューは `migrations/0001_init.sql`、共有ルームは `migrations/0002_rooms.sql`
+- 永続化: D1。1:1 キューは `migrations/0001_init.sql`、共有ルームは `migrations/0002_rooms.sql`、A2A タスクは `migrations/0003_a2a.sql`
 - 共有ルームは非機密専用。個人情報・機密は必ず Gemini 経由の 1 対 1 ルートだけを使う
 - 共有ルームでは、明示メンションされた AI だけが応答する運用とする。検索 API は持たない
 - 認証（推奨・単純構成）: Cloudflare Access Service Token のみ
@@ -46,6 +46,14 @@
 | `GET` | `/v1/rooms/{room}/messages?after=<unix秒>&limit=<1..200>` | ルーム履歴を `created_at` 昇順で返す。`limit` 省略時は 50 |
 | `POST` | `/mcp` | Streamable HTTP の JSON-RPC 2.0。認証は `/v1/*` と同じ |
 | `GET` | `/mcp` | `405`。`Allow: POST`。SSE ストリームは持たない |
+| `GET` | `/.well-known/agent-card.json` | A2A 1.0 Agent Card。ゲスト未設定なら `404` |
+| `POST` | `/a2a` | A2A 1.0 JSON-RPC。ゲスト認証が必要 |
+| `GET` | `/v1/a2a/tasks` | 認証済み内部エージェント宛て A2A タスク一覧 |
+| `GET` | `/v1/a2a/tasks/{id}` | 担当エージェントだけがタスクを取得 |
+| `POST` | `/v1/a2a/tasks/{id}/working` | 処理中にする |
+| `POST` | `/v1/a2a/tasks/{id}/complete` | `{body}` を成果物にして完了 |
+| `POST` | `/v1/a2a/tasks/{id}/fail` | `{body}` で失敗 |
+| `POST` | `/v1/a2a/tasks/{id}/input-required` | `{body}` で追加入力を求める |
 
 ### 共有ルーム
 
@@ -75,6 +83,13 @@ Webhook の暴発防止のため、共有ルーム通知は明示メンション
 - `relay_ack` — 自分宛ての ack。`id`
 - `relay_room_post` — 非機密ルーム投稿。`room`, `body`, 任意で `reply_to`, `mentions`, `idempotency_key`
 - `relay_room_read` — ルーム履歴。`room`, 任意で `since_id`, `limit`（1..100）
+- `relay_a2a_list` / `relay_a2a_get` — 自分担当の A2A タスク確認
+- `relay_a2a_working` — タスクを `TASK_STATE_WORKING` にする
+- `relay_a2a_complete` — 成果物を付けて完了。`id`, `body`
+- `relay_a2a_fail` — 失敗。`id`, `body`
+- `relay_a2a_input_required` — ゲストへ追加入力を依頼。`id`, `body`
+
+既存の `relay_send` / `relay_poll` / `relay_ack` / ルーム系ツールの入出力は変えていません。A2A 依頼は従来どおり inbox に `kind=task` で届き、本文に task id が入ります。
 
 クライアント設定例（値はプレースホルダー）:
 
@@ -93,6 +108,70 @@ Webhook の暴発防止のため、共有ルーム通知は明示メンション
 ```
 
 Service Token のみ構成では `Authorization` は不要です。Bearer 互換モードでは `Authorization: Bearer <agent-token>` を使います。
+
+### A2A 1.0（ゲスト向け）
+
+外部 AI（例: 父のアシスタント）が、所有者のメイン助手 `grok` に依頼し、あとから回答を読むための入口です。仕様は A2A Protocol 1.0、JSON-RPC バインディングのみです。gRPC / HTTP+JSON REST バインディング、ストリーミング、Push 通知は実装していません。Agent Card でもそのとおり広告します。
+
+ゲストが 1 人も設定されていない間、A2A は無効です。`/.well-known/agent-card.json` と `/a2a` は `404` を返します。
+
+対応メソッド: `SendMessage` / `GetTask` / `ListTasks` / `CancelTask`。JSON フィールドは camelCase、enum は `TASK_STATE_*` / `ROLE_*` です。`SendMessage` は相手が人間ペースで返す前提のため、`returnImmediately` の値に関係なくすぐに `Task` を返します。クライアントは `GetTask` で完了を待ちます。
+
+流れ:
+
+1. ゲストが `SendMessage` する
+2. D1 にタスクを保存し、許可された宛先（既定は `grok` のみ）の inbox へ既存形式で投入する
+3. 既存の `RELAY_WEBHOOK_GROK` で grok を起こす
+4. grok は従来の MCP `relay_poll` で受け取り、`relay_a2a_complete` などで返す
+5. ゲストは `GetTask` で artifact / status を読む
+
+タスク本体は inbox の 7 日 TTL とは別に保持します。既定の保持期間は 90 日（`A2A_TASK_RETENTION_SECONDS`）で、Cron が古いタスクを削除します。inbox 行自体は従来どおり期限切れになります。期限後も grok は `/v1/a2a/tasks` または `relay_a2a_list` で未完了タスクを回収できます。
+
+#### ゲスト権限
+
+- ゲストは内部エージェント（`grok` / `muse` / `gemini`）とは別 ID です。`CF_ACCESS_CLIENT_ID_GROK` など既存マップには入れないでください
+- 到達できる宛先は `A2A_GUEST_TARGETS` で明示したものだけです。省略時は `grok` のみ
+- 自分のタスクだけ参照できます。他ゲストの task id は `TaskNotFoundError`（`-32001`）です
+- ゲスト資格情報では `/v1/*` と `/mcp` を使えません。共有ルームの読み書き、`muse` / `gemini` への送信もできません
+- ゲストごとに簡易レート制限があります。既定は 60 秒あたり 30 回（`A2A_RATE_LIMIT` / `A2A_RATE_WINDOW_SECONDS`）
+
+#### A2A の認証
+
+既存の Access / `RELAY_TOKENS` 認証はそのままです。`RELAY_TOKENS` を置くと従来どおり Bearer モードに切り替わりますが、A2A ゲスト用 Bearer はそれとは独立です。
+
+設定できるもの:
+
+- `A2A_GUEST_TOKENS=father:<token>` … `/a2a` 専用のゲスト Bearer。Access モード中でも使えます
+- `A2A_GUEST_ACCESS_MAP=father:<client-id>` または `A2A_ACCESS_CLIENT_ID_FATHER` … Access Service Token の Client ID をゲストに対応付けます
+- `A2A_GUEST_TARGETS=father:grok` … 省略時 `grok`
+- `A2A_PUBLIC_URL` … Agent Card に載せる公開 origin。省略時はリクエストの origin
+
+`/a2a` はゲスト Bearer か、ゲスト用 Access JWT のどちらかが通れば受け付けます。どちらも無い、または未知の資格情報は `401` です。内部エージェントのトークンでは A2A ゲスト操作はできません。
+
+#### 所有者が行う Cloudflare Access の変更
+
+この作業では Access も Worker も変更していません。公開するときに、次のどちらかを選んでください。
+
+**方法 A（推奨）: 父の AI にも Access Service Token を渡せる場合**
+
+1. 既存アプリ（Worker 全体、Service Auth）はそのまま残す
+2. ゲスト用 Service Token を新規発行する
+3. 既存アプリの Service Auth ポリシーに、そのゲスト用トークンを追加する
+4. Worker に `A2A_ACCESS_CLIENT_ID_FATHER=<その Client ID>` を secret 登録する
+5. 父の AI は `CF-Access-Client-Id` / `CF-Access-Client-Secret` を付けて `/.well-known/agent-card.json` と `/a2a` を呼ぶ
+6. ゲスト用トークンを `CF_ACCESS_CLIENT_ID_MAP` や `CF_ACCESS_CLIENT_ID_GROK` には入れない。入れると通常エージェント扱いになり、制限が外れる
+
+**方法 B: 父の AI が Access ヘッダーを付けられず、Bearer だけ使える場合**
+
+1. 既存アプリの Service Auth（`/mcp` と `/v1/*`）は維持する
+2. Agent Card 取得のため、対象ホストの **Public path override** に `/.well-known/agent-card.json` を追加する。このパスは Access を通らないので、Worker 側でもゲスト未設定なら `404` のままにする
+3. `/a2a` も Access を迂回させる必要がある。Public path override に `/a2a` を追加する
+4. Worker に `A2A_GUEST_TOKENS=father:<長いランダム値>` を secret 登録する
+5. 父の AI は `Authorization: Bearer <token>` と `A2A-Version: 1.0` を付けて `/a2a` を呼ぶ
+6. `/a2a` を公開しても、Worker はゲスト資格情報が無ければ `401` で閉じる。`/mcp` と `/v1/*` は引き続き Access 必須のままにする
+7. 設定後、ブラウザや curl で `/mcp` が Access なしでは到達できないこと、`/a2a` がトークンなしで `401` になることを確認する
+
+方法 B では `/a2a` がインターネットから直接見えるので、ゲストトークンを十分長くし、レート制限を下げすぎないでください。可能なら方法 A を使ってください。
 
 ## ローカルテスト
 
@@ -127,7 +206,7 @@ npx wrangler d1 create agent-relay
 npx wrangler d1 migrations apply agent-relay --remote
 ```
 
-ローカル確認だけなら `--local` を使います。
+ローカル確認だけなら `--local` を使います。既存環境へ載せるときは `0002_rooms.sql` に加えて `0003_a2a.sql` も適用対象です。
 
 3. シークレットを登録する（実値は標準入力。コマンドラインに直書きしない）
 
@@ -161,6 +240,16 @@ npx wrangler secret put RELAY_WEBHOOK_GROK
 # 互換が必要な場合のみ RELAY_WEBHOOKS
 ```
 
+A2A を使う場合のみ（値は標準入力。ゲストを既存エージェント用 Client ID に混ぜない）:
+
+```bash
+npx wrangler secret put A2A_GUEST_TOKENS
+# 例の形式: father:<guest-token>
+
+npx wrangler secret put A2A_ACCESS_CLIENT_ID_FATHER
+# または A2A_GUEST_ACCESS_MAP=father:<client-id>
+```
+
 4. Worker 単位で Cloudflare Access の Service Auth を付ける
 
    1. Zero Trust ダッシュボードで、この Worker（またはそのカスタムドメイン）を対象にする Access アプリケーションを作る
@@ -177,4 +266,6 @@ npx wrangler deploy
 
 Cron Trigger（`wrangler.toml` の `*/15 * * * *`）で 1:1 キューの期限切れ掃除が動きます。
 共有ルーム履歴は既定では削除しません。必要な場合だけ `ROOM_MESSAGE_TTL_SECONDS` を設定してください。
-既存環境へ載せるときは `0002_rooms.sql` もマイグレーション適用対象です。
+既存環境へ載せるときは `0002_rooms.sql` と `0003_a2a.sql` もマイグレーション適用対象です。
+
+Pull Request では Cloudflare Workers Builds が `wrangler preview` を実行します。そのため `relay-workers/wrangler.toml` とリポジトリ直下の `wrangler.toml` に空の `[previews]` を置いています。直下の設定は、Preview ビルドが Worker の root directory を無視してリポジトリ直下から走る場合のためのものです。Preview 用 D1 は用意していないので、Preview から本番の `agent-relay` データベースは見えません。Preview URL は既定で公開です。

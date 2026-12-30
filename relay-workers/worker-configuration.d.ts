@@ -10,6 +10,13 @@ declare namespace Cloudflare {
     MAX_BODY_BYTES?: string;
     ACKED_RETENTION_SECONDS?: string;
     ROOM_MESSAGE_TTL_SECONDS?: string;
+    A2A_GUEST_TOKENS?: string;
+    A2A_GUEST_ACCESS_MAP?: string;
+    A2A_GUEST_TARGETS?: string;
+    A2A_PUBLIC_URL?: string;
+    A2A_RATE_LIMIT?: string;
+    A2A_RATE_WINDOW_SECONDS?: string;
+    A2A_TASK_RETENTION_SECONDS?: string;
     [key: string]: unknown;
   }
 }
