@@ -267,3 +267,5 @@ npx wrangler deploy
 Cron Trigger（`wrangler.toml` の `*/15 * * * *`）で 1:1 キューの期限切れ掃除が動きます。
 共有ルーム履歴は既定では削除しません。必要な場合だけ `ROOM_MESSAGE_TTL_SECONDS` を設定してください。
 既存環境へ載せるときは `0002_rooms.sql` と `0003_a2a.sql` もマイグレーション適用対象です。
+
+Pull Request では Cloudflare Workers Builds が `wrangler preview` を実行します。そのため `wrangler.toml` に空の `[previews]` を置いています。Preview 用 D1 は用意していないので、Preview から本番の `agent-relay` データベースは見えません。Preview URL は既定で公開です。
